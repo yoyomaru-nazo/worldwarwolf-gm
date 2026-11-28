@@ -35,6 +35,8 @@
   #popupBox label { font-size: 16px; display: block; margin-bottom: 14px; cursor: pointer; }
   #popupOk { font-size: 17px; padding: 10px 28px; background: #1565c0; color: #fff; }
   #popupOk:disabled { background: #555; color: #999; cursor: not-allowed; }
+  #popupCancel { font-size: 17px; padding: 10px 20px; background: #444; color: #eee; display: none; }
+  .stepper button:disabled { background: #222; color: #666; cursor: not-allowed; }
 </style>
 </head>
 <body>
@@ -59,6 +61,8 @@
     <tbody id="voteBody"></tbody>
   </table>
   <button class="judge" id="btnJudge">集計して判定する</button>
+  <button id="btnRejudge" style="display:none">集計をやり直す（入力を直す）</button>
+  <button id="btnToNight" style="display:none">夜へ進む（昼フェーズ終了）</button>
   <div id="judgeResult"></div>
   <div id="execStep" style="display:none">
     <button class="judge" id="btnConfirmStep">確認ステップを開く（GMのセリフ）</button>
@@ -78,8 +82,9 @@
 <div id="popupOverlay">
   <div id="popupBox">
     <div id="popupText"></div>
-    <label><input type="checkbox" id="popupCheck"> <span id="popupCheckLabel">確認しました</span></label>
+    <label id="popupCheckWrap"><input type="checkbox" id="popupCheck"> <span id="popupCheckLabel">確認しました</span></label>
     <button id="popupOk" disabled>OK</button>
+    <button id="popupCancel">キャンセル</button>
   </div>
 </div>
 
@@ -216,6 +221,8 @@ function showPopup(text, checkLabel) {
     const overlay = document.getElementById('popupOverlay');
     document.getElementById('popupText').textContent = text;
     document.getElementById('popupCheckLabel').textContent = checkLabel;
+    document.getElementById('popupCheckWrap').style.display = 'block';
+    document.getElementById('popupCancel').style.display = 'none';
     const check = document.getElementById('popupCheck');
     const ok = document.getElementById('popupOk');
     check.checked = false;
@@ -226,7 +233,48 @@ function showPopup(text, checkLabel) {
   });
 }
 
+// 確認ポップアップ（キャンセル付き）：OKで true、キャンセルで false を返す
+function showConfirmPopup(text, checkLabel) {
+  return new Promise(resolve => {
+    const overlay = document.getElementById('popupOverlay');
+    document.getElementById('popupText').textContent = text;
+    document.getElementById('popupCheckLabel').textContent = checkLabel;
+    document.getElementById('popupCheckWrap').style.display = 'block';
+    const cancel = document.getElementById('popupCancel');
+    cancel.style.display = 'inline-block';
+    const check = document.getElementById('popupCheck');
+    const ok = document.getElementById('popupOk');
+    check.checked = false;
+    ok.disabled = true;
+    overlay.style.display = 'flex';
+    check.onchange = () => { ok.disabled = !check.checked; };
+    ok.onclick = () => { overlay.style.display = 'none'; resolve(true); };
+    cancel.onclick = () => { overlay.style.display = 'none'; resolve(false); };
+  });
+}
+
+// 一時表示ポップアップ（集計中など。チェック・ボタンなしで自動で閉じる）
+function showTransientPopup(text, ms) {
+  return new Promise(resolve => {
+    const overlay = document.getElementById('popupOverlay');
+    document.getElementById('popupText').textContent = text;
+    document.getElementById('popupCheckWrap').style.display = 'none';
+    document.getElementById('popupCancel').style.display = 'none';
+    document.getElementById('popupOk').disabled = true;
+    overlay.style.display = 'flex';
+    setTimeout(() => { overlay.style.display = 'none'; resolve(); }, ms);
+  });
+}
+
+// バラ入力ステッパーの有効／無効を切り替える（集計後は誤入力防止で無効化）
+function setSteppersEnabled(enabled) {
+  document.querySelectorAll('.stepper button').forEach(b => { b.disabled = !enabled; });
+}
+
 document.getElementById('btnJudge').addEventListener('click', async () => {
+  // 集計開始：ステッパーを無効化し、集計中ポップアップを出す
+  setSteppersEnabled(false);
+  document.getElementById('btnRejudge').style.display = 'inline-block';
   await fetchStates();
   const votes = {};
   for (let seat = 1; seat <= 14; seat++) {
@@ -236,6 +284,7 @@ document.getElementById('btnJudge').addEventListener('click', async () => {
   const rows = Object.entries(votes).map(([seat, v]) => ({ game_id: gameId, day: gameDay, seat: +seat, red_roses: v.r, white_roses: v.w }));
   await sb.from('www_votes').upsert(rows);
   lastJudge = judgeVotes(votes);
+  await showTransientPopup('集計中です…', 900);
   const div = document.getElementById('judgeResult');
   const execDiv = document.getElementById('execStep');
   if (lastJudge.targets.length === 0) {
@@ -246,6 +295,13 @@ document.getElementById('btnJudge').addEventListener('click', async () => {
     await sb.from('www_vote_results').upsert({ game_id: gameId, day: gameDay, nejire: lastJudge.nejire, execution_seat: null, execution_side: null, confirmed: true });
     if (lastJudge.nejire) {
       await showPopup('投票の結果、ねじれが発生しました。\n本日の処刑はおこなわれません', 'アナウンスしました');
+    }
+    // 処刑処理の終了確認（昼フェーズを終了するか）
+    document.getElementById('btnToNight').style.display = 'inline-block';
+    const goNight1 = await showConfirmPopup('処刑処理を終了します。\n昼フェーズを終了して夜に進みますか？', '昼フェーズを終了します');
+    if (goNight1) {
+      await sb.from('www_games').update({ phase: 'night' }).eq('id', gameId);
+      loadGame();
     }
   } else {
     const names = { red: '赤サイド', white: '白サイド', peach: '桃' };
@@ -297,11 +353,40 @@ document.getElementById('btnExec').addEventListener('click', async () => {
     execution_seat: main.seat, execution_side: main.side,
     substitute_seat: substituteSeat, confirmed: true
   });
-  await sb.from('www_games').update({ phase: 'night' }).eq('id', gameId);
   document.getElementById('execStep').style.display = 'none';
-  document.getElementById('judgeResult').innerHTML += '<br>処刑を確定しました。フェーズを「夜」に進めました（夜処理は次の実装で追加）。';
+  // 処刑結果のポップアップ
+  if (substituteSeat) {
+    await showPopup(substituteSeat + '番が身代わりで処刑されました', '確認しました');
+  } else {
+    await showPopup(lastJudge.targets.map(t => t.seat + '番').join('、') + 'が処刑されました', '確認しました');
+  }
   lastJudge = null;
-  loadGame();
+  renderBoard();
+  // 処刑処理の終了確認（昼フェーズを終了するか）
+  document.getElementById('btnToNight').style.display = 'inline-block';
+  const goNight2 = await showConfirmPopup('処刑処理を終了します。\n昼フェーズを終了して夜に進みますか？', '昼フェーズを終了します');
+  if (goNight2) {
+    await sb.from('www_games').update({ phase: 'night' }).eq('id', gameId);
+    loadGame();
+  }
+});
+
+// 集計のやり直し（処刑確定前のみ想定）：ステッパーを再度有効化する
+document.getElementById('btnRejudge').addEventListener('click', () => {
+  setSteppersEnabled(true);
+  lastJudge = null;
+  document.getElementById('judgeResult').innerHTML = '';
+  document.getElementById('execStep').style.display = 'none';
+  document.getElementById('btnRejudge').style.display = 'none';
+});
+
+// 夜へ進む（昼フェーズ終了の確認ポップアップ付き）
+document.getElementById('btnToNight').addEventListener('click', async () => {
+  const goNight = await showConfirmPopup('昼フェーズを終了して夜に進みますか？', '昼フェーズを終了します');
+  if (goNight) {
+    await sb.from('www_games').update({ phase: 'night' }).eq('id', gameId);
+    loadGame();
+  }
 });
 
 document.getElementById('btnStart').addEventListener('click', async () => {
