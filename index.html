@@ -205,13 +205,18 @@ document.getElementById('btnJudge').addEventListener('click', async () => {
   const div = document.getElementById('judgeResult');
   const execDiv = document.getElementById('execStep');
   if (lastJudge.targets.length === 0) {
-    div.innerHTML = lastJudge.nejire ? '判定：<b>ねじれ発生・処刑なし</b>' : '判定：<b>処刑なし</b>';
+    div.innerHTML = lastJudge.nejire
+      ? '判定：<b>ねじれ発生・処刑なし</b><div class="line">アナウンス：「投票の結果、ねじれが発生しました。本日の処刑はおこなわれません」</div>'
+      : '判定：<b>処刑なし</b>';
     execDiv.style.display = 'none';
     await sb.from('www_vote_results').upsert({ game_id: gameId, day: gameDay, nejire: lastJudge.nejire, execution_seat: null, execution_side: null, confirmed: true });
   } else {
     const names = { red: '赤サイド', white: '白サイド', peach: '桃' };
     div.innerHTML = '判定：' + (lastJudge.nejire ? '<b>ねじれ発生</b>・' : '') +
-      '処刑対象は ' + lastJudge.targets.map(t => '<b>' + t.seat + '番（' + names[t.side] + '）</b>').join('、') + ' です。処刑の前に確認ステップを行ってください。';
+      '処刑対象は ' + lastJudge.targets.map(t => '<b>' + t.seat + '番（' + names[t.side] + '）</b>').join('、') + ' です。処刑の前に確認ステップを行ってください。' +
+      (lastJudge.nejire
+        ? '<div class="line">アナウンス：「投票の結果、ねじれが発生しました。本日の処刑対象は' + lastJudge.targets.map(t => t.seat + '番さん').join('、') + 'です」</div>'
+        : '');
     // 身代わり候補：生存している狂信者（赤8番・白6番）
     const sel = document.getElementById('substituteSelect');
     sel.innerHTML = '<option value="">なし</option>';
