@@ -8,9 +8,12 @@
 <style>
   body { font-family: sans-serif; margin: 16px; background: #111; color: #eee; }
   h1 { font-size: 20px; }
+  h2 { font-size: 17px; margin-top: 24px; }
   button { font-size: 16px; padding: 10px 18px; margin: 4px; border-radius: 8px; border: none; cursor: pointer; }
   .start { background: #2e7d32; color: #fff; }
   .reset { background: #b71c1c; color: #fff; }
+  .judge { background: #1565c0; color: #fff; }
+  .exec { background: #6a1b9a; color: #fff; }
   table { border-collapse: collapse; width: 100%; margin-top: 12px; }
   th, td { border: 1px solid #444; padding: 6px; text-align: center; font-size: 14px; }
   th { background: #222; }
@@ -19,10 +22,14 @@
   .white { color: #fff; }
   .peach { color: #ffcc80; }
   #status { margin: 10px 0; color: #9e9e9e; }
+  input[type=number] { width: 56px; font-size: 16px; padding: 4px; }
+  select { font-size: 16px; padding: 6px; }
+  #judgeResult { margin-top: 12px; font-size: 16px; line-height: 1.7; }
+  .line { font-size: 18px; font-weight: bold; margin: 12px 0; }
 </style>
 </head>
 <body>
-<h1>WorldWarWolf GM管理（v0.1 土台）</h1>
+<h1>WorldWarWolf GM管理（v0.2 投票まで）</h1>
 <div id="status">接続中…</div>
 <div>
   <button class="start" id="btnStart">ゲーム開始（初期データ投入）</button>
@@ -35,6 +42,27 @@
   <tbody id="board"></tbody>
 </table>
 
+<div id="voteSection" style="display:none">
+  <h2>投票（<span id="voteDay"></span>日目）</h2>
+  <p>各席が受け取ったバラの数を入力してください。桃の4席（2・5・7・14）は二色合計で判定します。</p>
+  <table>
+    <thead><tr><th>席</th><th>赤いバラ</th><th>白いバラ</th></tr></thead>
+    <tbody id="voteBody"></tbody>
+  </table>
+  <button class="judge" id="btnJudge">集計して判定する</button>
+  <div id="judgeResult"></div>
+  <div id="execStep" style="display:none">
+    <div class="line">「最後に何か言い残したことがある人はいるか」</div>
+    <div>
+      身代わり宣言（狂信者）：
+      <select id="substituteSelect">
+        <option value="">なし</option>
+      </select>
+    </div>
+    <button class="exec" id="btnExec">処刑を確定する</button>
+  </div>
+</div>
+
 <script>
 const SUPABASE_URL = 'https://oohnnqfyhcekguaztnvc.supabase.co';
 const SUPABASE_ANON_KEY = 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6Im9vaG5ucWZ5aGNla2d1YXp0bnZjIiwicm9sZSI6ImFub24iLCJpYXQiOjE3OTU4NzcyMDIsImV4cCI6MjExMTQ1MzIwMn0.4x8t5SQFzr9JIQ8_TuizQTWCIwMyUrtBszlw7iRyUpY';
@@ -44,29 +72,47 @@ const sb = supabase.createClient(SUPABASE_URL, SUPABASE_ANON_KEY);
 const RED = {1:'村人',3:'占い師',4:'村人',6:'信仰者',8:'狂信者',9:'狂人',10:'霊媒師',11:'村人',12:'騎士',13:'人狼'};
 const WHITE = {1:'霊媒師',3:'村人',4:'騎士',6:'狂信者',8:'信仰者',9:'人狼',10:'村人',11:'占い師',12:'村人',13:'狂人'};
 const PEACH = {2:'二尾の人狼',5:'宇宙人',7:'殺人鬼',14:'宇宙人'};
+const PEACH_SEATS = [2,5,7,14];
 
 let gameId = null;
+let gameDay = 1;
+let sideStates = [];   // 現在のサイド別ステータス
+let lastJudge = null;  // 直近の判定結果 {nejire, targets:[{seat, side}]}
 
 async function loadGame() {
   const { data, error } = await sb.from('www_games').select('*').order('created_at', { ascending: false }).limit(1);
   if (error) { document.getElementById('status').textContent = 'エラー: ' + error.message; return; }
   if (data && data.length > 0) {
     gameId = data[0].id;
-    document.getElementById('status').textContent = 'ゲーム進行中: ' + data[0].current_day + '日目 / フェーズ: ' + data[0].phase;
+    gameDay = data[0].current_day;
+    document.getElementById('status').textContent = 'ゲーム進行中: ' + gameDay + '日目 / フェーズ: ' + data[0].phase;
+    document.getElementById('voteSection').style.display = 'block';
+    document.getElementById('voteDay').textContent = gameDay;
+    buildVoteInputs();
     renderBoard();
   } else {
     gameId = null;
     document.getElementById('status').textContent = 'ゲーム未開始。「ゲーム開始」を押してください。';
     document.getElementById('board').innerHTML = '';
+    document.getElementById('voteSection').style.display = 'none';
   }
+}
+
+async function fetchStates() {
+  const { data, error } = await sb.from('www_side_states').select('*').eq('game_id', gameId);
+  if (!error) sideStates = data;
+  return sideStates;
+}
+
+function stateOf(seat, side) {
+  return sideStates.find(r => r.seat === seat && r.side === side);
 }
 
 async function renderBoard() {
   if (!gameId) return;
-  const { data, error } = await sb.from('www_side_states').select('*').eq('game_id', gameId);
-  if (error) return;
+  await fetchStates();
   const bySeat = {};
-  data.forEach(r => { (bySeat[r.seat] = bySeat[r.seat] || {})[r.side] = r; });
+  sideStates.forEach(r => { (bySeat[r.seat] = bySeat[r.seat] || {})[r.side] = r; });
   const tbody = document.getElementById('board');
   tbody.innerHTML = '';
   for (let seat = 1; seat <= 14; seat++) {
@@ -78,6 +124,123 @@ async function renderBoard() {
     tbody.appendChild(tr);
   }
 }
+
+function buildVoteInputs() {
+  const tbody = document.getElementById('voteBody');
+  tbody.innerHTML = '';
+  for (let seat = 1; seat <= 14; seat++) {
+    const tr = document.createElement('tr');
+    tr.innerHTML = '<td>' + seat + (PEACH_SEATS.includes(seat) ? '（桃）' : '') + '</td>' +
+      '<td><input type="number" id="vr' + seat + '" min="0" value="0"></td>' +
+      '<td><input type="number" id="vw' + seat + '" min="0" value="0"></td>';
+    tbody.appendChild(tr);
+  }
+}
+
+// 投票の自動判定（仕様の集計ルール通り）
+// 戻り値: {nejire, targets:[{seat, side}]} targets が空なら処刑なし
+function judgeVotes(votes) {
+  // votes: {seat: {r, w}}
+  let maxA = -1, seatA = null;
+  let maxR = -1, seatR = null;
+  let maxW = -1, seatW = null;
+  for (let seat = 1; seat <= 14; seat++) {
+    const v = votes[seat];
+    if (PEACH_SEATS.includes(seat)) {
+      const a = v.r + v.w;
+      if (a > maxA) { maxA = a; seatA = seat; }
+    } else {
+      if (v.r > maxR) { maxR = v.r; seatR = seat; }
+      if (v.w > maxW) { maxW = v.w; seatW = seat; }
+    }
+  }
+  // 全員0票なら処刑なし
+  if (maxA <= 0 && maxR <= 0 && maxW <= 0) return { nejire: false, targets: [] };
+  // ルール4: a最大 = r最大 または a最大 = w最大 → ねじれ・処刑なし
+  if (maxA === maxR || maxA === maxW) return { nejire: true, targets: [] };
+  // ルール3: r最大 > a最大 > w最大 → ねじれ・r最大のみ処刑（w側も対称）
+  if (maxR > maxA && maxA > maxW) return { nejire: true, targets: [{ seat: seatR, side: 'red' }] };
+  if (maxW > maxA && maxA > maxR) return { nejire: true, targets: [{ seat: seatW, side: 'white' }] };
+  // ルール1: a最大が一番大きい → 桃を処刑
+  if (maxA > maxR && maxA > maxW) return { nejire: false, targets: [{ seat: seatA, side: 'peach' }] };
+  // ルール2: r/w最大が一番大きい → その席のその色を処刑
+  // ※r最大 = w最大 > a最大 のケースは資料ルールに明記なし。両方を対象とする仮実装（要確認）
+  if (maxR > maxA && maxW > maxA) {
+    if (maxR === maxW) return { nejire: false, targets: [{ seat: seatR, side: 'red' }, { seat: seatW, side: 'white' }] };
+    return maxR > maxW
+      ? { nejire: false, targets: [{ seat: seatR, side: 'red' }] }
+      : { nejire: false, targets: [{ seat: seatW, side: 'white' }] };
+  }
+  if (maxR > maxA) return { nejire: false, targets: [{ seat: seatR, side: 'red' }] };
+  if (maxW > maxA) return { nejire: false, targets: [{ seat: seatW, side: 'white' }] };
+  return { nejire: false, targets: [] };
+}
+
+document.getElementById('btnJudge').addEventListener('click', async () => {
+  await fetchStates();
+  const votes = {};
+  for (let seat = 1; seat <= 14; seat++) {
+    votes[seat] = {
+      r: parseInt(document.getElementById('vr' + seat).value || '0', 10),
+      w: parseInt(document.getElementById('vw' + seat).value || '0', 10)
+    };
+  }
+  // 投票記録を保存
+  const rows = Object.entries(votes).map(([seat, v]) => ({ game_id: gameId, day: gameDay, seat: +seat, red_roses: v.r, white_roses: v.w }));
+  await sb.from('www_votes').upsert(rows);
+  lastJudge = judgeVotes(votes);
+  const div = document.getElementById('judgeResult');
+  const execDiv = document.getElementById('execStep');
+  if (lastJudge.targets.length === 0) {
+    div.innerHTML = lastJudge.nejire ? '判定：<b>ねじれ発生・処刑なし</b>' : '判定：<b>処刑なし</b>';
+    execDiv.style.display = 'none';
+    await sb.from('www_vote_results').upsert({ game_id: gameId, day: gameDay, nejire: lastJudge.nejire, execution_seat: null, execution_side: null, confirmed: true });
+  } else {
+    const names = { red: '赤サイド', white: '白サイド', peach: '桃' };
+    div.innerHTML = '判定：' + (lastJudge.nejire ? '<b>ねじれ発生</b>・' : '') +
+      '処刑対象は ' + lastJudge.targets.map(t => '<b>' + t.seat + '番（' + names[t.side] + '）</b>').join('、') + ' です。処刑の前に確認ステップを行ってください。';
+    // 身代わり候補：生存している狂信者（赤8番・白6番）
+    const sel = document.getElementById('substituteSelect');
+    sel.innerHTML = '<option value="">なし</option>';
+    [[8, 'red'], [6, 'white']].forEach(([seat, side]) => {
+      const st = stateOf(seat, side);
+      if (st && st.alive && st.active_role === '狂信者') {
+        const opt = document.createElement('option');
+        opt.value = seat + ':' + side;
+        opt.textContent = seat + '番・狂信者（' + (side === 'red' ? '赤' : '白') + '）が身代わりする';
+        sel.appendChild(opt);
+      }
+    });
+    execDiv.style.display = 'block';
+  }
+});
+
+document.getElementById('btnExec').addEventListener('click', async () => {
+  if (!lastJudge || lastJudge.targets.length === 0) return;
+  const subVal = document.getElementById('substituteSelect').value;
+  let substituteSeat = null;
+  if (subVal) {
+    const [seat, side] = subVal.split(':');
+    substituteSeat = +seat;
+    // 身代わりした狂信者はそのサイドだけ死亡し、処刑対象は助かる
+    await sb.from('www_side_states').update({ alive: false }).eq('game_id', gameId).eq('seat', substituteSeat).eq('side', side);
+  } else {
+    for (const t of lastJudge.targets) {
+      await sb.from('www_side_states').update({ alive: false }).eq('game_id', gameId).eq('seat', t.seat).eq('side', t.side);
+    }
+  }
+  const main = lastJudge.targets[0];
+  await sb.from('www_vote_results').upsert({
+    game_id: gameId, day: gameDay, nejire: lastJudge.nejire,
+    execution_seat: main.seat, execution_side: main.side,
+    substitute_seat: substituteSeat, confirmed: true
+  });
+  await sb.from('www_games').update({ phase: 'night' }).eq('id', gameId);
+  document.getElementById('execStep').style.display = 'none';
+  document.getElementById('judgeResult').innerHTML += '<br>処刑を確定しました。フェーズを「夜」に進めました（夜処理は次の実装で追加）。';
+  lastJudge = null;
+  loadGame();
+});
 
 document.getElementById('btnStart').addEventListener('click', async () => {
   if (gameId) { alert('すでにゲームがあります。先にリセットしてください。'); return; }
