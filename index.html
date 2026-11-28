@@ -1,0 +1,116 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>WorldWarWolf GM管理</title>
+<script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
+<style>
+  body { font-family: sans-serif; margin: 16px; background: #111; color: #eee; }
+  h1 { font-size: 20px; }
+  button { font-size: 16px; padding: 10px 18px; margin: 4px; border-radius: 8px; border: none; cursor: pointer; }
+  .start { background: #2e7d32; color: #fff; }
+  .reset { background: #b71c1c; color: #fff; }
+  table { border-collapse: collapse; width: 100%; margin-top: 12px; }
+  th, td { border: 1px solid #444; padding: 6px; text-align: center; font-size: 14px; }
+  th { background: #222; }
+  .dead { color: #888; text-decoration: line-through; }
+  .red { color: #ef9a9a; }
+  .white { color: #fff; }
+  .peach { color: #ffcc80; }
+  #status { margin: 10px 0; color: #9e9e9e; }
+</style>
+</head>
+<body>
+<h1>WorldWarWolf GM管理（v0.1 土台）</h1>
+<div id="status">接続中…</div>
+<div>
+  <button class="start" id="btnStart">ゲーム開始（初期データ投入）</button>
+  <button class="reset" id="btnReset">リセット（全データ削除）</button>
+</div>
+<table>
+  <thead>
+    <tr><th>席</th><th>赤サイド</th><th>白サイド</th><th>桃</th><th>席に残っているか</th></tr>
+  </thead>
+  <tbody id="board"></tbody>
+</table>
+
+<script>
+const SUPABASE_URL = 'https://oohnnqfyhcekguaztnvc.supabase.co';
+const SUPABASE_ANON_KEY = 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6Im9vaG5ucWZ5aGNla2d1YXp0bnZjIiwicm9sZSI6ImFub24iLCJpYXQiOjE3OTU4NzcyMDIsImV4cCI6MjExMTQ1MzIwMn0.4x8t5SQFzr9JIQ8_TuizQTWCIwMyUrtBszlw7iRyUpY';
+const sb = supabase.createClient(SUPABASE_URL, SUPABASE_ANON_KEY);
+
+// 確定配置（2026-11-29ユーザー確認済み）
+const RED = {1:'村人',3:'占い師',4:'村人',6:'信仰者',8:'狂信者',9:'狂人',10:'霊媒師',11:'村人',12:'騎士',13:'人狼'};
+const WHITE = {1:'霊媒師',3:'村人',4:'騎士',6:'狂信者',8:'信仰者',9:'人狼',10:'村人',11:'占い師',12:'村人',13:'狂人'};
+const PEACH = {2:'二尾の人狼',5:'宇宙人',7:'殺人鬼',14:'宇宙人'};
+
+let gameId = null;
+
+async function loadGame() {
+  const { data, error } = await sb.from('www_games').select('*').order('created_at', { ascending: false }).limit(1);
+  if (error) { document.getElementById('status').textContent = 'エラー: ' + error.message; return; }
+  if (data && data.length > 0) {
+    gameId = data[0].id;
+    document.getElementById('status').textContent = 'ゲーム進行中: ' + data[0].current_day + '日目 / フェーズ: ' + data[0].phase;
+    renderBoard();
+  } else {
+    gameId = null;
+    document.getElementById('status').textContent = 'ゲーム未開始。「ゲーム開始」を押してください。';
+    document.getElementById('board').innerHTML = '';
+  }
+}
+
+async function renderBoard() {
+  if (!gameId) return;
+  const { data, error } = await sb.from('www_side_states').select('*').eq('game_id', gameId);
+  if (error) return;
+  const bySeat = {};
+  data.forEach(r => { (bySeat[r.seat] = bySeat[r.seat] || {})[r.side] = r; });
+  const tbody = document.getElementById('board');
+  tbody.innerHTML = '';
+  for (let seat = 1; seat <= 14; seat++) {
+    const s = bySeat[seat] || {};
+    const cell = (row, cls) => row ? '<span class="' + cls + (row.alive ? '' : ' dead') + '">' + row.active_role + (row.alive ? '' : '（死亡）') + '</span>' : '―';
+    const seated = Object.values(s).some(r => r.alive) ? '残っている' : '天界';
+    const tr = document.createElement('tr');
+    tr.innerHTML = '<td>' + seat + '</td><td>' + cell(s.red, 'red') + '</td><td>' + cell(s.white, 'white') + '</td><td>' + cell(s.peach, 'peach') + '</td><td>' + seated + '</td>';
+    tbody.appendChild(tr);
+  }
+}
+
+document.getElementById('btnStart').addEventListener('click', async () => {
+  if (gameId) { alert('すでにゲームがあります。先にリセットしてください。'); return; }
+  const { data: g, error } = await sb.from('www_games').insert({ status: 'playing' }).select().single();
+  if (error) { alert('ゲーム作成エラー: ' + error.message); return; }
+  gameId = g.id;
+  const players = [];
+  for (let seat = 1; seat <= 14; seat++) players.push({ game_id: gameId, seat });
+  await sb.from('www_players').insert(players);
+  const states = [];
+  for (const [seat, role] of Object.entries(RED)) states.push({ game_id: gameId, seat: +seat, side: 'red', role, active_role: role });
+  for (const [seat, role] of Object.entries(WHITE)) states.push({ game_id: gameId, seat: +seat, side: 'white', role, active_role: role });
+  for (const [seat, role] of Object.entries(PEACH)) states.push({ game_id: gameId, seat: +seat, side: 'peach', role, active_role: role });
+  const { error: e2 } = await sb.from('www_side_states').insert(states);
+  if (e2) { alert('初期データ投入エラー: ' + e2.message); return; }
+  loadGame();
+});
+
+document.getElementById('btnReset').addEventListener('click', async () => {
+  if (!gameId) return;
+  if (!confirm('全データを削除してリセットしますか？')) return;
+  await sb.from('www_games').delete().eq('id', gameId);
+  gameId = null;
+  loadGame();
+});
+
+// Realtime: 他端末の変更を即時反映
+sb.channel('www-sync')
+  .on('postgres_changes', { event: '*', schema: 'public', table: 'www_side_states' }, () => renderBoard())
+  .on('postgres_changes', { event: '*', schema: 'public', table: 'www_games' }, () => loadGame())
+  .subscribe();
+
+loadGame();
+</script>
+</body>
+</html>
