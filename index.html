@@ -28,6 +28,13 @@
   select { font-size: 16px; padding: 6px; }
   #judgeResult { margin-top: 12px; font-size: 16px; line-height: 1.7; }
   .line { font-size: 18px; font-weight: bold; margin: 12px 0; }
+  /* GM用ポップアップ（セリフ・アナウンスの見落とし防止。チェック＋OKで閉じる） */
+  #popupOverlay { display: none; position: fixed; inset: 0; background: rgba(0,0,0,0.75); z-index: 100; align-items: center; justify-content: center; }
+  #popupBox { background: #1e1e1e; border: 2px solid #888; border-radius: 12px; padding: 24px; max-width: 88vw; text-align: center; }
+  #popupText { font-size: 20px; font-weight: bold; line-height: 1.8; white-space: pre-line; margin-bottom: 18px; }
+  #popupBox label { font-size: 16px; display: block; margin-bottom: 14px; cursor: pointer; }
+  #popupOk { font-size: 17px; padding: 10px 28px; background: #1565c0; color: #fff; }
+  #popupOk:disabled { background: #555; color: #999; cursor: not-allowed; }
 </style>
 </head>
 <body>
@@ -54,14 +61,25 @@
   <button class="judge" id="btnJudge">集計して判定する</button>
   <div id="judgeResult"></div>
   <div id="execStep" style="display:none">
-    <div class="line">「最後に何か言い残したことがある人はいるか」</div>
-    <div>
-      身代わり宣言（狂信者）：
-      <select id="substituteSelect">
-        <option value="">なし</option>
-      </select>
+    <button class="judge" id="btnConfirmStep">確認ステップを開く（GMのセリフ）</button>
+    <div id="execMain" style="display:none">
+      <div>
+        身代わり宣言（狂信者）：
+        <select id="substituteSelect">
+          <option value="">なし</option>
+        </select>
+      </div>
+      <button class="exec" id="btnExec">処刑を確定する</button>
     </div>
-    <button class="exec" id="btnExec">処刑を確定する</button>
+  </div>
+</div>
+
+<!-- GM用ポップアップ -->
+<div id="popupOverlay">
+  <div id="popupBox">
+    <div id="popupText"></div>
+    <label><input type="checkbox" id="popupCheck"> <span id="popupCheckLabel">確認しました</span></label>
+    <button id="popupOk" disabled>OK</button>
   </div>
 </div>
 
@@ -192,6 +210,22 @@ function judgeVotes(votes) {
   return { nejire: false, targets: [] };
 }
 
+// GM用ポップアップ：チェックボックスを入れてOKを押すまで閉じられない
+function showPopup(text, checkLabel) {
+  return new Promise(resolve => {
+    const overlay = document.getElementById('popupOverlay');
+    document.getElementById('popupText').textContent = text;
+    document.getElementById('popupCheckLabel').textContent = checkLabel;
+    const check = document.getElementById('popupCheck');
+    const ok = document.getElementById('popupOk');
+    check.checked = false;
+    ok.disabled = true;
+    overlay.style.display = 'flex';
+    check.onchange = () => { ok.disabled = !check.checked; };
+    ok.onclick = () => { overlay.style.display = 'none'; resolve(); };
+  });
+}
+
 document.getElementById('btnJudge').addEventListener('click', async () => {
   await fetchStates();
   const votes = {};
@@ -206,17 +240,20 @@ document.getElementById('btnJudge').addEventListener('click', async () => {
   const execDiv = document.getElementById('execStep');
   if (lastJudge.targets.length === 0) {
     div.innerHTML = lastJudge.nejire
-      ? '判定：<b>ねじれ発生・処刑なし</b><div class="line">アナウンス：「投票の結果、ねじれが発生しました。本日の処刑はおこなわれません」</div>'
+      ? '判定：<b>ねじれ発生・処刑なし</b>'
       : '判定：<b>処刑なし</b>';
     execDiv.style.display = 'none';
     await sb.from('www_vote_results').upsert({ game_id: gameId, day: gameDay, nejire: lastJudge.nejire, execution_seat: null, execution_side: null, confirmed: true });
+    if (lastJudge.nejire) {
+      await showPopup('投票の結果、ねじれが発生しました。\n本日の処刑はおこなわれません', 'アナウンスしました');
+    }
   } else {
     const names = { red: '赤サイド', white: '白サイド', peach: '桃' };
     div.innerHTML = '判定：' + (lastJudge.nejire ? '<b>ねじれ発生</b>・' : '') +
-      '処刑対象は ' + lastJudge.targets.map(t => '<b>' + t.seat + '番（' + names[t.side] + '）</b>').join('、') + ' です。処刑の前に確認ステップを行ってください。' +
-      (lastJudge.nejire
-        ? '<div class="line">アナウンス：「投票の結果、ねじれが発生しました。本日の処刑対象は' + lastJudge.targets.map(t => t.seat + '番さん').join('、') + 'です」</div>'
-        : '');
+      '処刑対象は ' + lastJudge.targets.map(t => '<b>' + t.seat + '番（' + names[t.side] + '）</b>').join('、') + ' です。処刑の前に確認ステップを行ってください。';
+    if (lastJudge.nejire) {
+      await showPopup('投票の結果、ねじれが発生しました。\n本日の処刑対象は' + lastJudge.targets.map(t => t.seat + '番さん').join('、') + 'です', 'アナウンスしました');
+    }
     // 身代わり候補：生存している狂信者（赤8番・白6番）
     const sel = document.getElementById('substituteSelect');
     sel.innerHTML = '<option value="">なし</option>';
@@ -229,8 +266,15 @@ document.getElementById('btnJudge').addEventListener('click', async () => {
         sel.appendChild(opt);
       }
     });
+    document.getElementById('execMain').style.display = 'none';
     execDiv.style.display = 'block';
   }
+});
+
+// 確認ステップ：GMのセリフをポップアップで出し、確認が済むまで身代わり選択・処刑確定に進めない
+document.getElementById('btnConfirmStep').addEventListener('click', async () => {
+  await showPopup('「最後に何か言い残したことがある人はいるか」', '全員に確認しました');
+  document.getElementById('execMain').style.display = 'block';
 });
 
 document.getElementById('btnExec').addEventListener('click', async () => {
@@ -280,7 +324,12 @@ document.getElementById('btnStart').addEventListener('click', async () => {
 
 document.getElementById('btnReset').addEventListener('click', async () => {
   if (!gameId) return;
-  if (!confirm('全データを削除してリセットしますか？')) return;
+  // 誤操作防止：削除には「今日の日付（YYYYMMDD）」の入力が必要（例：2026-11-29なら 20261129）
+  const now = new Date();
+  const today = '' + now.getFullYear() + String(now.getMonth() + 1).padStart(2, '0') + String(now.getDate()).padStart(2, '0');
+  const input = prompt('全データを削除します。誤操作防止のため、今日の日付を8桁で入力してください（例：' + today + '）');
+  if (input === null) return;
+  if (input.trim() !== today) { alert('日付が違います。削除を中止しました。'); return; }
   await sb.from('www_games').delete().eq('id', gameId);
   gameId = null;
   for (const k of Object.keys(votesState)) delete votesState[k];
