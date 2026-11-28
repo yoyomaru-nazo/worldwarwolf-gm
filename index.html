@@ -13,6 +13,8 @@
   .start { background: #2e7d32; color: #fff; }
   .reset { background: #b71c1c; color: #fff; }
   .judge { background: #1565c0; color: #fff; }
+  button:disabled { opacity: 0.6; cursor: not-allowed; }
+  #btnJudge:disabled { background: #555; color: #ccc; }
   .exec { background: #6a1b9a; color: #fff; }
   table { border-collapse: collapse; width: 100%; margin-top: 12px; }
   th, td { border: 1px solid #444; padding: 6px; text-align: center; font-size: 14px; }
@@ -40,7 +42,7 @@
 </style>
 </head>
 <body>
-<h1>WorldWarWolf GM管理（v0.2 投票まで）</h1>
+<h1>WorldWarWolf GM管理（v0.3 投票フロー改良）</h1>
 <div id="status">接続中…</div>
 <div>
   <button class="start" id="btnStart">ゲーム開始（初期データ投入）</button>
@@ -284,7 +286,21 @@ document.getElementById('btnJudge').addEventListener('click', async () => {
   const rows = Object.entries(votes).map(([seat, v]) => ({ game_id: gameId, day: gameDay, seat: +seat, red_roses: v.r, white_roses: v.w }));
   await sb.from('www_votes').upsert(rows);
   lastJudge = judgeVotes(votes);
-  await showTransientPopup('集計中です…', 900);
+  await showTransientPopup('集計中です…', 700);
+  // 集計結果をポップアップで表示し、確認（OK）を促す
+  let maxA = 0, maxR = 0, maxW = 0;
+  for (let seat = 1; seat <= 14; seat++) {
+    const v = votes[seat];
+    if (PEACH_SEATS.includes(seat)) maxA = Math.max(maxA, v.red + v.white);
+    else { maxR = Math.max(maxR, v.red); maxW = Math.max(maxW, v.white); }
+  }
+  const judgeLine = lastJudge.targets.length === 0
+    ? '本日の処刑はありません'
+    : '処刑対象：' + lastJudge.targets.map(t => t.seat + '番').join('、');
+  await showPopup('集計が完了しました。\n最大得票：桃 ' + maxA + '票／赤 ' + maxR + '票／白 ' + maxW + '票\n' + (lastJudge.nejire ? 'ねじれが発生しました。\n' : '') + judgeLine, '確認しました');
+  // 集計ボタンを使用済み表示にする
+  const bj = document.getElementById('btnJudge');
+  bj.disabled = true; bj.textContent = '集計済み ✓';
   const div = document.getElementById('judgeResult');
   const execDiv = document.getElementById('execStep');
   if (lastJudge.targets.length === 0) {
@@ -322,14 +338,20 @@ document.getElementById('btnJudge').addEventListener('click', async () => {
         sel.appendChild(opt);
       }
     });
-    document.getElementById('execMain').style.display = 'none';
     execDiv.style.display = 'block';
+    // 確認ステップのセリフは自動でポップアップ表示する（確認が済むまで身代わり選択・処刑確定に進めない）
+    await showPopup('「最後に何か言い残したことがある人はいるか」', '全員に確認しました');
+    const bc = document.getElementById('btnConfirmStep');
+    bc.disabled = true; bc.textContent = '確認ステップ済み ✓'; bc.style.background = '#555';
+    document.getElementById('execMain').style.display = 'block';
   }
 });
 
-// 確認ステップ：GMのセリフをポップアップで出し、確認が済むまで身代わり選択・処刑確定に進めない
+// 確認ステップボタン（自動表示の予備。押した場合も使用済み表示にする）
 document.getElementById('btnConfirmStep').addEventListener('click', async () => {
   await showPopup('「最後に何か言い残したことがある人はいるか」', '全員に確認しました');
+  const bc = document.getElementById('btnConfirmStep');
+  bc.disabled = true; bc.textContent = '確認ステップ済み ✓'; bc.style.background = '#555';
   document.getElementById('execMain').style.display = 'block';
 });
 
@@ -371,13 +393,17 @@ document.getElementById('btnExec').addEventListener('click', async () => {
   }
 });
 
-// 集計のやり直し（処刑確定前のみ想定）：ステッパーを再度有効化する
+// 集計のやり直し（処刑確定前のみ想定）：ステッパーを再度有効化し、ボタンの使用済み表示を戻す
 document.getElementById('btnRejudge').addEventListener('click', () => {
   setSteppersEnabled(true);
   lastJudge = null;
   document.getElementById('judgeResult').innerHTML = '';
   document.getElementById('execStep').style.display = 'none';
   document.getElementById('btnRejudge').style.display = 'none';
+  const bj = document.getElementById('btnJudge');
+  bj.disabled = false; bj.textContent = '集計して判定する';
+  const bc = document.getElementById('btnConfirmStep');
+  bc.disabled = false; bc.textContent = '確認ステップを開く（GMのセリフ）'; bc.style.background = '';
 });
 
 // 夜へ進む（昼フェーズ終了の確認ポップアップ付き）
