@@ -22,7 +22,9 @@
   .white { color: #fff; }
   .peach { color: #ffcc80; }
   #status { margin: 10px 0; color: #9e9e9e; }
-  input[type=number] { width: 56px; font-size: 16px; padding: 4px; }
+  .stepper { display: flex; align-items: center; justify-content: center; gap: 8px; }
+  .stepper button { width: 40px; height: 40px; font-size: 20px; padding: 0; background: #333; color: #eee; }
+  .stepper .count { font-size: 18px; min-width: 28px; }
   select { font-size: 16px; padding: 6px; }
   #judgeResult { margin-top: 12px; font-size: 16px; line-height: 1.7; }
   .line { font-size: 18px; font-weight: bold; margin: 12px 0; }
@@ -125,16 +127,30 @@ async function renderBoard() {
   }
 }
 
+const votesState = {};  // {seat: {r, w}} プラス・マイナスボタンでリアルタイム入力
+
 function buildVoteInputs() {
   const tbody = document.getElementById('voteBody');
   tbody.innerHTML = '';
   for (let seat = 1; seat <= 14; seat++) {
+    if (!votesState[seat]) votesState[seat] = { r: 0, w: 0 };
+    const stepper = (color) =>
+      '<div class="stepper">' +
+      '<button type="button" onclick="changeVote(' + seat + ',\'' + color + '\',-1)">−</button>' +
+      '<span class="count" id="vc' + color + seat + '">' + votesState[seat][color] + '</span>' +
+      '<button type="button" onclick="changeVote(' + seat + ',\'' + color + '\',1)">＋</button>' +
+      '</div>';
     const tr = document.createElement('tr');
     tr.innerHTML = '<td>' + seat + (PEACH_SEATS.includes(seat) ? '（桃）' : '') + '</td>' +
-      '<td><input type="number" id="vr' + seat + '" min="0" value="0"></td>' +
-      '<td><input type="number" id="vw' + seat + '" min="0" value="0"></td>';
+      '<td>' + stepper('r') + '</td>' +
+      '<td>' + stepper('w') + '</td>';
     tbody.appendChild(tr);
   }
+}
+
+function changeVote(seat, color, delta) {
+  votesState[seat][color] = Math.max(0, votesState[seat][color] + delta);
+  document.getElementById('vc' + color + seat).textContent = votesState[seat][color];
 }
 
 // 投票の自動判定（仕様の集計ルール通り）
@@ -180,10 +196,7 @@ document.getElementById('btnJudge').addEventListener('click', async () => {
   await fetchStates();
   const votes = {};
   for (let seat = 1; seat <= 14; seat++) {
-    votes[seat] = {
-      r: parseInt(document.getElementById('vr' + seat).value || '0', 10),
-      w: parseInt(document.getElementById('vw' + seat).value || '0', 10)
-    };
+    votes[seat] = { r: votesState[seat].r, w: votesState[seat].w };
   }
   // 投票記録を保存
   const rows = Object.entries(votes).map(([seat, v]) => ({ game_id: gameId, day: gameDay, seat: +seat, red_roses: v.r, white_roses: v.w }));
@@ -247,6 +260,7 @@ document.getElementById('btnStart').addEventListener('click', async () => {
   const { data: g, error } = await sb.from('www_games').insert({ status: 'playing' }).select().single();
   if (error) { alert('ゲーム作成エラー: ' + error.message); return; }
   gameId = g.id;
+  for (const k of Object.keys(votesState)) delete votesState[k];
   const players = [];
   for (let seat = 1; seat <= 14; seat++) players.push({ game_id: gameId, seat });
   await sb.from('www_players').insert(players);
@@ -264,6 +278,7 @@ document.getElementById('btnReset').addEventListener('click', async () => {
   if (!confirm('全データを削除してリセットしますか？')) return;
   await sb.from('www_games').delete().eq('id', gameId);
   gameId = null;
+  for (const k of Object.keys(votesState)) delete votesState[k];
   loadGame();
 });
 
