@@ -54,7 +54,7 @@
 </style>
 </head>
 <body>
-<h1 class="gm-only">WorldWarWolf GM管理（v0.18 ねじれ条件の修正）</h1>
+<h1 class="gm-only">WorldWarWolf GM管理（v0.19 復活処理と朝アナウンス）</h1>
 <div id="status" class="gm-only">接続中…</div>
 <div class="gm-only">
   <button class="start" id="btnStart">ゲーム開始（初期データ投入）</button>
@@ -495,7 +495,7 @@ function buildExecStepUI() {
 // ===== 日ごとの記録タブ：過去の日の投票・処刑・夜の行動を切り替えて確認できる =====
 let historyDay = null;  // 記録タブで表示中の日（nullなら現在の日）
 let lastTabGameDay = null;  // 前回タブを描画したときの現在の日（日が進んだときだけ追随するため）
-const ACTION_LABELS = { divine: '占い', medium: '霊媒', guard: '護衛', attack: '襲撃', substitute: '身代わり', killer_attack: '殺人鬼の襲撃' };
+const ACTION_LABELS = { divine: '占い', medium: '霊媒', guard: '護衛', attack: '襲撃', substitute: '身代わり', killer_attack: '殺人鬼の襲撃', revive: '復活' };
 function roleNameOf(seat, side) {
   if (side === 'red') return RED[seat] || '';
   if (side === 'white') return WHITE[seat] || '';
@@ -827,6 +827,7 @@ function buildNightSteps() {
   }
   nightSteps.push({ type: 'killerPre' });
   nightSteps.push({ type: 'killerAttack' });
+  nightSteps.push({ type: 'revive' });  // 朝を迎える前に、二尾の人狼・宇宙人の復活処理を行う
   nightSteps.push({ type: 'resolve' });
 }
 
@@ -1052,11 +1053,11 @@ async function showWolfAttackCheckGM(side, target) {
   if (guard === target) {
     verdict = '→ ' + SIDE_NAME[side] + 'の騎士の護衛が成功しています。この襲撃で' + target + '番は死亡しません。';
   } else if (target === 7) {
-    verdict = '→ 護衛は成功していません。このあと狂信者の身代わり確認を行います。身代わりがなければ7番（桃）は死亡します（身代わり確認のあと、生存状態に反映されます）。';
+    verdict = '→ 護衛は成功していません。このあと狂信者の身代わり確認を行います。身代わりがなければ7番（桃）は死亡します。';
   } else if (PEACH_SEATS.includes(target)) {
-    verdict = '→ 護衛は成功していません。この襲撃で' + target + '番（桃）は死亡します（生存状態に反映済み。復活の対象の場合は朝に復活します）。';
+    verdict = '→ 護衛は成功していません。この襲撃で' + target + '番（桃）は死亡します。';
   } else {
-    verdict = '→ 護衛は成功していません。この襲撃で' + target + '番の' + SIDE_NAME[side] + 'は死亡します（生存状態に反映済み。復活の対象の場合は朝に復活します）。';
+    verdict = '→ 護衛は成功していません。この襲撃で' + target + '番の' + SIDE_NAME[side] + 'は死亡します。';
   }
   await showPopup('襲撃の確認（GM用）\n' + SIDE_NAME[side] + 'の襲撃対象：' + target + '番\n' + SIDE_NAME[side] + 'の騎士の護衛先：' + guardText + '\n' + verdict, '確認しました');
 }
@@ -1070,10 +1071,10 @@ async function showKillerAttackCheckGM(target) {
   } else if (PEACH_SEATS.includes(target)) {
     verdict = (gr === target || gw === target)
       ? '→ 騎士の護衛が成功しています。' + target + '番（桃）は生存します。'
-      : '→ 護衛は成功していません。この襲撃で' + target + '番（桃）は死亡します（生存状態に反映済み。復活の対象の場合は朝に復活します）。';
+      : '→ 護衛は成功していません。この襲撃で' + target + '番（桃）は死亡します。';
   } else {
     const part = (side, g) => g === target ? SIDE_NAME[side] + 'は護衛が成功して生存' : SIDE_NAME[side] + 'は護衛なしで死亡';
-    verdict = '→ ' + part('red', gr) + '、' + part('white', gw) + 'します（生存状態に反映済み）。';
+    verdict = '→ ' + part('red', gr) + '、' + part('white', gw) + 'します。';
   }
   await showPopup(head + verdict, '確認しました');
 }
@@ -1438,6 +1439,44 @@ async function showNightStep() {
     return;
   }
 
+  if (step.type === 'revive') {
+    // 復活処理（2026-11-29ユーザー要望）：二尾の人狼・宇宙人が処刑・襲撃された場合、
+    // 朝を迎える前にここで復活させる
+    await fetchStates();
+    const revivers = [];
+    // 襲撃で死亡し、復活予定（pending_revive）になっている席
+    sideStates.forEach(r => {
+      if (!r.alive && r.pending_revive && PEACH_SEATS.includes(r.seat) && !revivers.some(x => x.seat === r.seat)) {
+        revivers.push({ seat: r.seat, kind: '襲撃' });
+      }
+    });
+    // 昼の投票で処刑された二尾の人狼：相方の人狼（赤13・白9）のどちらかが夜開始時点で生存していれば復活
+    const { data: vr } = await sb.from('www_vote_results').select('*').eq('game_id', gameId).eq('day', gameDay).maybeSingle();
+    if (vr && execTargetsOf(vr).some(t => t.seat === 2 && t.side === 'peach')) {
+      const cur = stateOf(2, 'peach');
+      if (cur && !cur.alive && !revivers.some(x => x.seat === 2) && (snapshotAlive(13, 'red') || snapshotAlive(9, 'white'))) {
+        revivers.push({ seat: 2, kind: '処刑' });
+      }
+    }
+    if (!revivers.length) {
+      nightPanel('next', '<b>復活処理</b>：今夜、復活する人はいません。');
+      document.getElementById('btnNightNext').onclick = () => nightAdvance();
+      return;
+    }
+    nightPanel('next', '<b>復活処理</b>：' + revivers.map(x => x.seat + '番（' + x.kind + 'で死亡）').join('、') + 'が復活します。「復活させる」を押して復活処理を行ってください。');
+    const btnRevive = document.getElementById('btnNightNext');
+    btnRevive.textContent = '復活させる';
+    btnRevive.onclick = async () => {
+      for (const x of revivers) {
+        await sb.from('www_side_states').update({ alive: true, pending_revive: false }).eq('game_id', gameId).eq('seat', x.seat).eq('side', 'peach');
+        await recordNightAction(x.seat, 'peach', 'revive', null, x.kind + 'から復活');
+      }
+      renderBoard();
+      nightAdvance();
+    };
+    return;
+  }
+
   if (step.type === 'resolve') {
     nightPanel('next', '<b>夜の終わり</b>：すべての夜の処理が終わりました。結果を反映して朝を迎えます。');
     const btnResolve = document.getElementById('btnNightNext');
@@ -1504,7 +1543,19 @@ async function resolveNight() {
   }
   const deaths = [];
   const revived = [];
+  const revivedExec = [];
+  // 復活処理ステップで既に復活済みの席（このあとの死亡反映では二重に処理しない）
+  const { data: reviveActs } = await sb.from('www_night_actions').select('*').eq('game_id', gameId).eq('day', gameDay).eq('action_type', 'revive');
+  const reviveKind = {};
+  (reviveActs || []).forEach(a => { reviveKind[a.actor_seat] = (a.result || '').startsWith('処刑') ? '処刑' : '襲撃'; });
   for (const { seat, side } of cand.values()) {
+    if (reviveKind[seat]) {
+      // 復活済み：死亡者リストと復活リストにだけ入れて、状態は変更しない
+      if (reviveKind[seat] === '処刑') { if (!revivedExec.includes(seat)) revivedExec.push(seat); }
+      else if (!revived.includes(seat)) revived.push(seat);
+      deaths.push(seat + '番（' + SIDE_NAME[side] + '）');
+      continue;
+    }
     // 復活判定：二尾の人狼は相方の人狼（赤13・白9）のどちらかが生きている間は死なない。
     // 宇宙人は相方（5⇔14）が生きている間は死なない。判定は夜開始時点の状態で行う
     let revive = false;
@@ -1545,7 +1596,7 @@ async function resolveNight() {
   }
   // 二尾の人狼が昼の投票で処刑された場合の復活：夜フェイズが終わって翌朝が来る前に復活する
   // 条件は襲撃死と同じく、相方の人狼（赤13・白9）のどちらかが生存していること（夜開始時点の状態で判定）
-  const revivedExec = [];
+  // （通常は復活処理ステップで復活済み。その場合はここでは何もしない）
   {
     const { data: vrExec } = await sb.from('www_vote_results').select('*').eq('game_id', gameId).eq('day', gameDay).maybeSingle();
     if (vrExec && execTargetsOf(vrExec).some(t => t.seat === 2 && t.side === 'peach')) {
@@ -1563,6 +1614,7 @@ async function resolveNight() {
   await fetchStates();
   const diedSeats = [...new Set([...cand.values()].map(c => c.seat))];
   const fullyDead = [];
+  const fullyDeadSeats = [];
   const continuations = [];
   for (const seat of diedSeats) {
     if (revived.includes(seat) || revivedExec.includes(seat)) continue;
@@ -1581,6 +1633,7 @@ async function resolveNight() {
       let line = seat + '番さん：' + parts.join('、');
       if (jibaku.includes(seat)) line += '（地縛霊になりました）';
       fullyDead.push(line);
+      fullyDeadSeats.push(seat);
     } else {
       const aliveRow = rows.find(r => r && r.alive);
       if (aliveRow) continuations.push(seat + '番は' + SIDE_NAME[aliveRow.side] + 'の' + aliveRow.active_role + 'として継続します。');
@@ -1632,13 +1685,21 @@ async function resolveNight() {
   if (fullyDead.length) {
     await showConfirmPopup('天界への移動が必要です。該当プレイヤーを天界へ移動してください。\n' + fullyDead.join('\n'), '天界へ移動しました');
   }
-  let summary = '朝になりました。\n';
-  summary += deaths.length ? '昨晩の死亡者：' + deaths.join('、') + '\n' : '昨晩の死亡者はいませんでした。\n';
-  if (continuations.length) summary += continuations.join('\n') + '\n';
-  if (revived.length) summary += revived.map(s => s + '番').join('、') + 'は襲撃されましたが、朝に復活しました。\n';
-  if (revivedExec.length) summary += revivedExec.map(s => s + '番').join('、') + 'は昼に処刑されましたが、夜フェイズ終了後・朝が来る前に復活しました。\n';
-  if (jibaku.length) summary += jibaku.map(s => s + '番').join('、') + 'が地縛霊になりました。（ゲーム中1回だけ、朝が来る前に10文字まで発言できます）\n';
-  await showPopup(summary, '確認しました');
+  // GM用サマリー：非公開情報を含む夜の結果の詳細（全体には読み上げない）
+  let gmSummary = '夜の結果（GM用）\n';
+  gmSummary += deaths.length ? '昨晩の死亡者：' + deaths.join('、') + '\n' : '昨晩の死亡者はいませんでした。\n';
+  if (continuations.length) gmSummary += continuations.join('\n') + '\n';
+  if (revived.length) gmSummary += revived.map(s => s + '番').join('、') + 'は襲撃されましたが、復活しました。\n';
+  if (revivedExec.length) gmSummary += revivedExec.map(s => s + '番').join('、') + 'は昼に処刑されましたが、復活しました。\n';
+  if (jibaku.length) gmSummary += jibaku.map(s => s + '番').join('、') + 'が地縛霊になりました。（ゲーム中1回だけ、朝が来る前に10文字まで発言できます）\n';
+  await showPopup(gmSummary, '確認しました');
+  // 全体アナウンス：全体に言うべきことだけを伝える（2026-11-29ユーザー確定）。
+  // 天界へ行った人（両サイドで死亡した人）だけが公開情報。片サイドだけの死亡・
+  // 役職の変化・復活は、プレイヤーの推理の対象になる非公開情報なので全体には伝えない
+  const publicText = '朝になりました。\n' + (fullyDeadSeats.length
+    ? '昨晩の死亡者：' + fullyDeadSeats.map(s => s + '番').join('、')
+    : '昨晩の死亡者はいませんでした。');
+  await showPopup(announce(publicText), 'アナウンスしました');
   // 次の日へ
   await sb.from('www_games').update({ current_day: gameDay + 1, phase: 'day', night_step: 0, night_snapshot: null }).eq('id', gameId);
   nightSnapshot = null;
