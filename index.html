@@ -54,7 +54,7 @@
 </style>
 </head>
 <body>
-<h1 class="gm-only">WorldWarWolf GM管理（v0.14 再開と日ごとタブ）</h1>
+<h1 class="gm-only">WorldWarWolf GM管理（v0.15 襲撃結果の即時反映）</h1>
 <div id="status" class="gm-only">接続中…</div>
 <div class="gm-only">
   <button class="start" id="btnStart">ゲーム開始（初期データ投入）</button>
@@ -844,6 +844,74 @@ async function checkRoleChangeNotice(seat, side, actionType) {
 // 役職の変化を本人に伝えるための端末受け渡しをセットする（GMパネル＋「選択画面を表示する」ボタン）
 // プレイヤーは赤白2つのサイドがあることを知らないため、通知ではサイドや死亡に触れず、
 // 能力を失ったことと新しい役職だけを伝える（2026-11-29ユーザー確定）
+// ===== 襲撃結果の即時反映（2026-11-29ユーザー要望）=====
+// 襲撃の生死が確定した時点で www_side_states を更新し、サブGMの端末にもRealtimeで
+// 即座に反映されるようにする（従来は「朝を迎える」を押すまで生存状態が更新されなかった）。
+// 復活判定（二尾の人狼・宇宙人）は夜開始時点の状態で行うため、夜の開始時にスナップショットをDBへ保存する
+let nightSnapshot = null;  // {day, states: {'seat:side': {alive, active_role}}}
+async function ensureNightSnapshot() {
+  const { data: g } = await sb.from('www_games').select('night_snapshot').eq('id', gameId).single();
+  if (g && g.night_snapshot && g.night_snapshot.day === gameDay) { nightSnapshot = g.night_snapshot; return; }
+  await fetchStates();
+  const states = {};
+  sideStates.forEach(r => { states[r.seat + ':' + r.side] = { alive: r.alive, active_role: r.active_role }; });
+  nightSnapshot = { day: gameDay, states };
+  await sb.from('www_games').update({ night_snapshot: nightSnapshot }).eq('id', gameId);
+}
+function snapshotAlive(seat, side) {
+  if (nightSnapshot && nightSnapshot.states) {
+    const s = nightSnapshot.states[seat + ':' + side];
+    if (s) return !!s.alive;
+  }
+  const r = stateOf(seat, side);
+  return !!(r && r.alive);
+}
+function wouldRevive(seat) {
+  if (seat === 2) return snapshotAlive(13, 'red') || snapshotAlive(9, 'white');
+  if (seat === 5) return snapshotAlive(14, 'peach');
+  if (seat === 14) return snapshotAlive(5, 'peach');
+  return false;
+}
+// 1行分の死亡を即時反映する（すでに死亡していれば何もしない）
+async function applyKillNow(seat, side) {
+  await fetchStates();
+  const r = stateOf(seat, side);
+  if (!r || !r.alive) return;
+  if (wouldRevive(seat)) {
+    await sb.from('www_side_states').update({ alive: false, pending_revive: true }).eq('game_id', gameId).eq('seat', seat).eq('side', side);
+  } else {
+    await sb.from('www_side_states').update({ alive: false }).eq('game_id', gameId).eq('seat', seat).eq('side', side);
+  }
+  renderBoard();
+}
+// そのサイドの人狼襲撃の生死を確定させる（護衛されていれば助かる。7番への襲撃は身代わり確定後に呼ぶ）
+async function settleWolfAttack(side) {
+  const atk = nightData.wolfAttacks[side];
+  if (atk == null) return;
+  if (nightData.guards[side] === atk) return;
+  if (PEACH_SEATS.includes(atk)) {
+    if (atk === 7 && nightData.substitutes[side]) {
+      const fs = actorSeatOf(side, '狂信者');
+      if (fs) await applyKillNow(fs, side);
+    } else {
+      await applyKillNow(atk, 'peach');
+    }
+  } else {
+    await applyKillNow(atk, side);
+  }
+}
+// 殺人鬼の襲撃の生死を確定させる（両サイド分。人狼席は殺せない）
+async function settleKillerAttack() {
+  const ka = nightData.killerAttack;
+  if (ka == null || [2, 9, 13].includes(ka)) return;
+  if (PEACH_SEATS.includes(ka)) {
+    if (nightData.guards.red !== ka && nightData.guards.white !== ka) await applyKillNow(ka, 'peach');
+  } else {
+    if (nightData.guards.red !== ka) await applyKillNow(ka, 'red');
+    if (nightData.guards.white !== ka) await applyKillNow(ka, 'white');
+  }
+}
+
 function showRoleChangeHandover(seat, side, roleName, otherRow) {
   const sideName = SIDE_NAME[side];
   nightPanel('hand', '<b>' + sideName + '・' + roleName + '（' + seat + '番）</b>は' + sideName + 'で死亡しています。本人は、もう片方のサイドの役職として継続していることをまだ確認していません。' + seat + '番のプレイヤーに端末を渡して、役職の変化を伝えてください。（この通知は初回のみです）');
@@ -884,6 +952,8 @@ async function initNight() {
   nightData.killerActor = mimic ? { seat: mimic.seat, side: mimic.side } : { seat: 7, side: 'peach' };
   const { data: g } = await sb.from('www_games').select('night_step').eq('id', gameId).single();
   nightStepIdx = g ? (g.night_step || 0) : 0;
+  // 夜開始時点の状態をスナップショット保存する（復活判定と朝の解決で使う）
+  await ensureNightSnapshot();
   buildNightSteps();
   showNightStep();
 }
@@ -1193,6 +1263,8 @@ async function showNightStep() {
       showPlayerSelect(repSeat, null, async (target) => {
         nightData.wolfAttacks[step.side] = target;
         await recordNightAction(repSeat, step.side, 'attack', target, '襲撃');
+        // 生死が確定した襲撃は即時に生存状態へ反映する（7番への襲撃は身代わりの確定後に反映）
+        if (target !== 7) await settleWolfAttack(step.side);
         await showPopup('決定しました。GMに端末を戻してください。', '確認しました');
       }, (target) => showWolfAttackCheckGM(step.side, target), [repSeat, wolfSeat, 2]);
     };
@@ -1227,6 +1299,7 @@ async function showNightStep() {
       showPlayerSelect(seat, null, async (target) => {
         nightData.wolfAttacks[step.side] = target;
         await recordNightAction(seat, step.side, 'attack', target, '襲撃');
+        if (target !== 7) await settleWolfAttack(step.side);
         await showPopup('決定しました。GMに端末を戻してください。', '確認しました');
       }, (target) => showWolfAttackCheckGM(step.side, target), [seat, 2]);
     };
@@ -1239,6 +1312,8 @@ async function showNightStep() {
     // 狂信者がそのサイドで死亡している場合：身代わりはできない。もう片方で継続していて
     // まだ役職の変化を知らない初回だけ、端末を渡して本人に伝える（他の役職と同じ扱い）
     if (!row || !row.alive) {
+      // 狂信者が死亡していれば身代わりは不成立。7番への襲撃の生死はここで確定する
+      await settleWolfAttack(step.side);
       const chk = await checkRoleChangeNotice(seat, step.side, 'substitute');
       if (chk.continues && !chk.notified) {
         await recordNightAction(seat, step.side, 'substitute', null, '失敗・役職変化を通知');
@@ -1265,11 +1340,13 @@ async function showNightStep() {
     document.getElementById('btnSubYes').onclick = async () => {
       nightData.substitutes[step.side] = true;
       await recordNightAction(seat, step.side, 'substitute', 7, 'する');
+      await settleWolfAttack(step.side);  // 身代わりの狂信者の死亡を即時反映
       nightAdvance();
     };
     document.getElementById('btnSubNo').onclick = async () => {
       nightData.substitutes[step.side] = false;
       await recordNightAction(seat, step.side, 'substitute', 7, 'しない');
+      await settleWolfAttack(step.side);  // 7番の生死を即時反映
       nightAdvance();
     };
     return;
@@ -1337,6 +1414,8 @@ async function showNightStep() {
       showPlayerSelect(actor.seat, null, async (target) => {
         nightData.killerAttack = target;
         await recordNightAction(actor.seat, actor.side, 'killer_attack', target, '襲撃');
+        // 殺人鬼の襲撃は、この時点で護衛・身代わりがすべて確定しているので即時に反映する
+        await settleKillerAttack();
         await showPopup('決定しました。GMに端末を戻してください。', '確認しました');
       }, (target) => showKillerAttackCheckGM(target));
     };
@@ -1366,8 +1445,13 @@ async function resolveNight() {
   if (resolvingNight) return;
   resolvingNight = true;
   await fetchStates();
+  // 夜開始時点の状態：スナップショットがあればそれを使う（襲撃死が即時反映されているため、
+  // 現在の状態は夜開始時点とは限らない）。なければ現在の状態で代用する
   const before = {};
-  sideStates.forEach(r => { before[r.seat + ':' + r.side] = { ...r }; });
+  if (nightSnapshot && nightSnapshot.day === gameDay && nightSnapshot.states) {
+    for (const [k, v] of Object.entries(nightSnapshot.states)) before[k] = { alive: v.alive, active_role: v.active_role };
+  }
+  sideStates.forEach(r => { if (!before[r.seat + ':' + r.side]) before[r.seat + ':' + r.side] = { ...r }; });
   const cand = new Map();
   const deathInfo = new Map();
   const addCand = (seat, side, cause, guarded) => {
@@ -1408,11 +1492,21 @@ async function resolveNight() {
     if (seat === 2) revive = [before['13:red'], before['9:white']].some(r => r && r.alive);
     if (seat === 5) revive = !!(before['14:peach'] && before['14:peach'].alive);
     if (seat === 14) revive = !!(before['5:peach'] && before['5:peach'].alive);
-    if (revive) {
-      await sb.from('www_side_states').update({ alive: false, pending_revive: true }).eq('game_id', gameId).eq('seat', seat).eq('side', side);
-      revived.push(seat);
-    } else {
-      await sb.from('www_side_states').update({ alive: false }).eq('game_id', gameId).eq('seat', seat).eq('side', side);
+    if (revive) revived.push(seat);
+    // 死亡の反映：即時反映で既に死亡している場合は、復活予定フラグの整合だけ取る
+    const curRow = stateOf(seat, side);
+    if (curRow && curRow.alive) {
+      if (revive) {
+        await sb.from('www_side_states').update({ alive: false, pending_revive: true }).eq('game_id', gameId).eq('seat', seat).eq('side', side);
+      } else {
+        await sb.from('www_side_states').update({ alive: false }).eq('game_id', gameId).eq('seat', seat).eq('side', side);
+      }
+    } else if (curRow) {
+      if (revive && !curRow.pending_revive) {
+        await sb.from('www_side_states').update({ pending_revive: true }).eq('game_id', gameId).eq('seat', seat).eq('side', side);
+      } else if (!revive && curRow.pending_revive) {
+        await sb.from('www_side_states').update({ pending_revive: false }).eq('game_id', gameId).eq('seat', seat).eq('side', side);
+      }
     }
     deaths.push(seat + '番（' + SIDE_NAME[side] + '）');
   }
@@ -1527,7 +1621,8 @@ async function resolveNight() {
   if (jibaku.length) summary += jibaku.map(s => s + '番').join('、') + 'が地縛霊になりました。（ゲーム中1回だけ、朝が来る前に10文字まで発言できます）\n';
   await showPopup(summary, '確認しました');
   // 次の日へ
-  await sb.from('www_games').update({ current_day: gameDay + 1, phase: 'day', night_step: 0 }).eq('id', gameId);
+  await sb.from('www_games').update({ current_day: gameDay + 1, phase: 'day', night_step: 0, night_snapshot: null }).eq('id', gameId);
+  nightSnapshot = null;
   nightInitKey = null;
   resolvingNight = false;
   document.getElementById('nightSection').style.display = 'none';
