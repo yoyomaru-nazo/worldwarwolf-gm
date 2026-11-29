@@ -47,7 +47,7 @@
 </style>
 </head>
 <body>
-<h1 class="gm-only">WorldWarWolf GM管理（v0.7 襲撃の都度確認）</h1>
+<h1 class="gm-only">WorldWarWolf GM管理（v0.8 占い師への役職変化通知）</h1>
 <div id="status" class="gm-only">接続中…</div>
 <div class="gm-only">
   <button class="start" id="btnStart">ゲーム開始（初期データ投入）</button>
@@ -842,8 +842,35 @@ async function showNightStep() {
     const seat = actorSeatOf(step.side, '占い師');
     const row = stateOf(seat, step.side);
     if (!row || !row.alive) {
+      // そのサイドでは死亡していても、もう片方のサイドで生きていれば席に残っている。
+      // 本人がまだ役職の変化を知らない初回だけ、端末を渡して本人に伝え、確認してもらう。
+      // 通知済みかどうかは夜行動の記録（result='失敗・役職変化を通知'）で判定する
+      const otherSide = step.side === 'red' ? 'white' : 'red';
+      const otherRow = (seat && !PEACH_SEATS.includes(seat)) ? stateOf(seat, otherSide) : null;
+      const continues = !!(otherRow && otherRow.alive);
+      let notified = false;
+      if (seat && continues) {
+        const { data: prevNotify } = await sb.from('www_night_actions').select('id')
+          .eq('game_id', gameId).eq('action_type', 'divine').eq('actor_seat', seat).eq('actor_side', step.side)
+          .eq('result', '失敗・役職変化を通知').limit(1);
+        notified = !!(prevNotify && prevNotify.length);
+      }
+      if (continues && !notified) {
+        await recordNightAction(seat, step.side, 'divine', null, '失敗・役職変化を通知');
+        nightPanel('hand', '<b>' + sideName + '・占い師（' + seat + '番）</b>は' + sideName + 'で死亡しています。本人は、もう片方のサイドの役職として継続していることをまだ確認していません。' + seat + '番のプレイヤーに端末を渡して、役職の変化を伝えてください。（この通知は初回のみです）');
+        document.getElementById('btnHandOver').onclick = async () => {
+          document.body.classList.add('player-mode');
+          nightPanel('none', '');
+          await showPopup('あなたは' + seat + '番席のプレイヤーですか？正しければ、OKを押してください。', 'はい、私です');
+          await showPopup('あなたは' + sideName + 'では死亡しています。そのため、今夜、占いをすることはできません。\nあなたは現在、' + SIDE_NAME[otherSide] + 'の' + otherRow.active_role + 'としてゲームを続けています。', '確認しました');
+          await waitReturnToGM();
+          document.body.classList.remove('player-mode');
+          nightAdvance();
+        };
+        return;
+      }
       await recordNightAction(seat, step.side, 'divine', null, '失敗');
-      await showPopup(seat + '番（占い師）は' + sideName + 'で死亡しているため、占いは失敗です。', '確認しました');
+      await showPopup(seat + '番（占い師）は' + sideName + 'で死亡しているため、占いは失敗です。' + (continues && notified ? '\n（役職の変化は本人に通知済みのため、このままスキップします）' : ''), '確認しました');
       return nightAdvance();
     }
     nightPanel('hand', '<b>' + sideName + '・占い師（' + seat + '番）</b>の占いです。' + seat + '番のプレイヤーに端末を渡してください。');
