@@ -54,7 +54,7 @@
 </style>
 </head>
 <body>
-<h1 class="gm-only">WorldWarWolf GM管理（v0.19 復活処理と朝アナウンス）</h1>
+<h1 class="gm-only">WorldWarWolf GM管理（v0.20 全体アナウンスの文言）</h1>
 <div id="status" class="gm-only">接続中…</div>
 <div class="gm-only">
   <button class="start" id="btnStart">ゲーム開始（初期データ投入）</button>
@@ -1696,9 +1696,12 @@ async function resolveNight() {
   // 全体アナウンス：全体に言うべきことだけを伝える（2026-11-29ユーザー確定）。
   // 天界へ行った人（両サイドで死亡した人）だけが公開情報。片サイドだけの死亡・
   // 役職の変化・復活は、プレイヤーの推理の対象になる非公開情報なので全体には伝えない
-  const publicText = '朝になりました。\n' + (fullyDeadSeats.length
-    ? '昨晩の死亡者：' + fullyDeadSeats.map(s => s + '番').join('、')
-    : '昨晩の死亡者はいませんでした。');
+  // 死亡者ゼロとも言わない：片サイドだけの死亡があった場合に「死亡者はいませんでした」と
+  // 言うと嘘になるし、言い方を変えると推測の手がかりになるため、天界行きがいない朝は
+  // 死亡者について一切触れない（2026-11-29ユーザー確定）
+  const publicText = '朝になりました。' + (fullyDeadSeats.length
+    ? '\n昨晩の死亡者：' + fullyDeadSeats.map(s => s + '番').join('、')
+    : '');
   await showPopup(announce(publicText), 'アナウンスしました');
   // 次の日へ
   await sb.from('www_games').update({ current_day: gameDay + 1, phase: 'day', night_step: 0, night_snapshot: null }).eq('id', gameId);
