@@ -235,15 +235,17 @@ function judgeVotes(votes) {
 }
 
 // GM用ポップアップ：チェックボックスを入れてOKを押すまで閉じられない
-// GMが声に出して言う内容（アナウンス・セリフ）のポップアップには、この冒頭を付けてGM向け情報と区別する
+// GMが声に出して言う内容（アナウンス・セリフ）のポップアップには、この冒頭を付けてGM向け情報と区別する。
+// アナウンス内容全体は「」で囲み、文面はすべて丁寧語にする
 const ANNOUNCE_HEADER = '下記の内容でアナウンスしてください。\n\n';
+function announce(text) { return ANNOUNCE_HEADER + '「' + text + '」'; }
 
 // 処刑前の確認ステップでGMが言うセリフ一式（処刑対象のアナウンス＋言い残したことの確認）
 function confirmStepText() {
   const t = (lastJudge && lastJudge.targets.length)
-    ? '本日の処刑対象は' + lastJudge.targets.map(x => x.seat + '番さん').join('、') + 'です。\n'
+    ? '本日の処刑対象は' + lastJudge.targets.map(x => x.seat + '番さん').join('、') + 'です。'
     : '';
-  return ANNOUNCE_HEADER + t + '「最後に何か言い残したことがある人はいるか」';
+  return announce(t + '最後になにか、言い残したことがある人はいませんか？');
 }
 
 function showPopup(text, checkLabel) {
@@ -357,7 +359,7 @@ document.getElementById('btnJudge').addEventListener('click', async () => {
     execDiv.style.display = 'none';
     await sb.from('www_vote_results').upsert({ game_id: gameId, day: gameDay, nejire: lastJudge.nejire, execution_seat: null, execution_side: null, confirmed: true, abstentions: abstainState });
     if (lastJudge.nejire) {
-      await showPopup(ANNOUNCE_HEADER + '投票の結果、ねじれが発生しました。\n本日の処刑はおこなわれません', 'アナウンスしました');
+      await showPopup(announce('投票の結果、ねじれが発生しました。\n本日の処刑はおこなわれません'), 'アナウンスしました');
     }
     // 処刑処理の終了確認（昼フェーズを終了するか）
     document.getElementById('btnToNight').style.display = 'inline-block';
@@ -372,7 +374,7 @@ document.getElementById('btnJudge').addEventListener('click', async () => {
       '処刑対象は ' + lastJudge.targets.map(t => '<b>' + t.seat + '番（' + names[t.side] + '）</b>').join('、') + ' です。処刑の前に確認ステップを行ってください。' +
       '<div class="small">判定理由：' + lastJudge.reason + '</div>';
     if (lastJudge.nejire) {
-      await showPopup(ANNOUNCE_HEADER + '投票の結果、ねじれが発生しました。\n本日の処刑対象は' + lastJudge.targets.map(t => t.seat + '番さん').join('、') + 'です', 'アナウンスしました');
+      await showPopup(announce('投票の結果、ねじれが発生しました。\n本日の処刑対象は' + lastJudge.targets.map(t => t.seat + '番さん').join('、') + 'です'), 'アナウンスしました');
     }
     // 身代わり候補：生存している狂信者（赤8番・白6番）
     const sel = document.getElementById('substituteSelect');
@@ -452,9 +454,9 @@ document.getElementById('btnExec').addEventListener('click', async () => {
   document.getElementById('execStep').style.display = 'none';
   // 処刑結果のポップアップ
   if (substituteSeat) {
-    await showPopup(ANNOUNCE_HEADER + substituteSeat + '番が身代わりで処刑されました' + (uncovered.length ? '\n' + uncovered.map(t => t.seat + '番').join('、') + 'が処刑されました' : ''), 'アナウンスしました');
+    await showPopup(announce(substituteSeat + '番が身代わりで処刑されました' + (uncovered.length ? '\n' + uncovered.map(t => t.seat + '番').join('、') + 'が処刑されました' : '')), 'アナウンスしました');
   } else {
-    await showPopup(ANNOUNCE_HEADER + lastJudge.targets.map(t => t.seat + '番').join('、') + 'が処刑されました', 'アナウンスしました');
+    await showPopup(announce(lastJudge.targets.map(t => t.seat + '番').join('、') + 'が処刑されました'), 'アナウンスしました');
   }
   lastJudge = null;
   renderBoard();
