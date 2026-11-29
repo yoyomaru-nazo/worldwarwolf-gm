@@ -54,7 +54,7 @@
 </style>
 </head>
 <body>
-<h1 class="gm-only">WorldWarWolf GM管理（v0.27 呼び戻しを1人ずつ処理）</h1>
+<h1 class="gm-only">WorldWarWolf GM管理（v0.28 天界移動の受け渡し）</h1>
 <div id="status" class="gm-only">接続中…</div>
 <div class="gm-only">
   <button class="start" id="btnStart">ゲーム開始（初期データ投入）</button>
@@ -1002,9 +1002,10 @@ function heavenSeatSet() {
   return set;
 }
 
-// 夜の途中で両サイドとも死亡した席があれば、その時点で天界移動を案内する
-// （2026-11-29ユーザー要望。朝の解決まで待たない）。案内済みは夜の行動記録に残し、
-// 朝の解決の天界ポップアップで二重に出さない
+// 夜の途中で両サイドとも死亡した席があれば、死亡直後のこのタイミングで天界移動を行う
+// （2026-11-29ユーザー要望）。流れ：GMに通知 → プレイヤーに端末を渡す → 本人が自分の番号を
+// 確認して進む → 天界への移動を指示 → 端末をGMに返してもらう（中央5回タップで次へ）。
+// 案内済みは夜の行動記録に残し、朝の解決の天界ポップアップで二重に出さない
 async function announceHeavenIfFullyDead(seat, sideForRecord) {
   if (PEACH_SEATS.includes(seat)) return;
   await fetchStates();
@@ -1015,7 +1016,12 @@ async function announceHeavenIfFullyDead(seat, sideForRecord) {
   const isJibaku = villageRoles.includes(rr.role) && villageRoles.includes(rw.role)
     && snapshotAlive(seat, 'red') && snapshotAlive(seat, 'white');
   await recordNightAction(seat, sideForRecord, 'heaven', null, isJibaku ? '天界へ移動（地縛霊）' : '天界へ移動');
-  await showConfirmPopup(seat + '番は両サイドで死亡しました。\n天界へ移動してもらってください。' + (isJibaku ? '\n（地縛霊になりました。朝が来る前に10文字まで発言できます）' : ''), '天界へ移動しました');
+  await showPopup(seat + '番は両サイドで死亡しました。\n' + seat + '番のプレイヤーに端末を渡してください。', '渡しました');
+  document.body.classList.add('player-mode');
+  await showPopup('あなたは' + seat + '番席のプレイヤーですか？正しければ、OKを押してください。', 'はい、私です');
+  await showPopup('天界へ移動してください。' + (isJibaku ? '\n（地縛霊になりました。朝が来る前に10文字まで発言できます）' : '') + '\n移動したら、端末をGMに返してください。', '確認しました');
+  await waitReturnToGM();
+  document.body.classList.remove('player-mode');
 }
 
 function fillTargetSelect(defaultSeat, excludeSeats) {
