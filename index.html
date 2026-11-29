@@ -54,7 +54,7 @@
 </style>
 </head>
 <body>
-<h1 class="gm-only">WorldWarWolf GM管理（v0.30 勝敗判定と通知）</h1>
+<h1 class="gm-only">WorldWarWolf GM管理（v0.31 通知済みの画面表示）</h1>
 <div id="status" class="gm-only">接続中…</div>
 <div class="gm-only">
   <button class="start" id="btnStart">ゲーム開始（初期データ投入）</button>
@@ -1216,8 +1216,13 @@ async function showNightStep() {
         return;
       }
       await recordNightAction(seat, step.side, 'divine', null, '失敗');
-      await showPopup(seat + '番（占い師）は' + sideName + 'で死亡しているため、占いは失敗です。' + (chk.continues && chk.notified ? '\n（役職の変化は本人に通知済みのため、このままスキップします）' : ''), '確認しました');
-      return nightAdvance();
+      // 通知済みかどうかは、GMが画面で確認できるようパネルに残す（2026-11-30ユーザー要望）
+      const noticeStatus = chk.continues
+        ? '役職の変化は本人に通知済みです（2回目以降のため、本人への通知は行いません）。'
+        : 'もう片方のサイドでも死亡しているため、席には残っていません。';
+      nightPanel('next', '<b>' + sideName + '・占い師（' + seat + '番）</b>は' + sideName + 'で死亡しているため、占いは失敗です。' + noticeStatus);
+      document.getElementById('btnNightNext').onclick = () => nightAdvance();
+      return;
     }
     nightPanel('hand', '<b>' + sideName + '・占い師（' + seat + '番）</b>の占いです。' + seat + '番のプレイヤーに端末を渡してください。');
     document.getElementById('btnHandOver').onclick = () => {
@@ -1240,8 +1245,13 @@ async function showNightStep() {
         return;
       }
       await recordNightAction(seat, step.side, 'medium', null, '失敗');
-      await showPopup(seat + '番（霊媒師）は' + sideName + 'で死亡しているため、霊媒は失敗です。' + (chk.continues && chk.notified ? '\\n（役職の変化は本人に通知済みのため、このままスキップします）' : ''), '確認しました');
-      return nightAdvance();
+      // 通知済みかどうかは、GMが画面で確認できるようパネルに残す（2026-11-30ユーザー要望）
+      const noticeStatus = chk.continues
+        ? '役職の変化は本人に通知済みです（2回目以降のため、本人への通知は行いません）。'
+        : 'もう片方のサイドでも死亡しているため、席には残っていません。';
+      nightPanel('next', '<b>' + sideName + '・霊媒師（' + seat + '番）</b>は' + sideName + 'で死亡しているため、霊媒は失敗です。' + noticeStatus);
+      document.getElementById('btnNightNext').onclick = () => nightAdvance();
+      return;
     }
     // 霊媒は選択式ではない：直前の投票で「同じサイドで」処刑により実際に死亡した人を自動で読み取る
     const { data: vr } = await sb.from('www_vote_results').select('*').eq('game_id', gameId).eq('day', gameDay).maybeSingle();
@@ -1292,8 +1302,13 @@ async function showNightStep() {
         return;
       }
       await recordNightAction(seat, step.side, 'guard', null, '失敗');
-      await showPopup(seat + '番（騎士）は' + sideName + 'で死亡しているため、護衛は失敗です。' + (chk.continues && chk.notified ? '\\n（役職の変化は本人に通知済みのため、このままスキップします）' : ''), '確認しました');
-      return nightAdvance();
+      // 通知済みかどうかは、GMが画面で確認できるようパネルに残す（2026-11-30ユーザー要望）
+      const noticeStatus = chk.continues
+        ? '役職の変化は本人に通知済みです（2回目以降のため、本人への通知は行いません）。'
+        : 'もう片方のサイドでも死亡しているため、席には残っていません。';
+      nightPanel('next', '<b>' + sideName + '・騎士（' + seat + '番）</b>は' + sideName + 'で死亡しているため、護衛は失敗です。' + noticeStatus);
+      document.getElementById('btnNightNext').onclick = () => nightAdvance();
+      return;
     }
     nightPanel('hand', '<b>' + sideName + '・騎士（' + seat + '番）</b>の護衛です。' + seat + '番のプレイヤーに端末を渡してください。（同じ人を2夜連続では護衛できません）');
     document.getElementById('btnHandOver').onclick = () => {
@@ -1368,12 +1383,14 @@ async function showNightStep() {
     const row = seat ? stateOf(seat, step.side) : null;
     // 人狼がそのサイドで死亡していて、もう片方で継続している初回だけ、役職の変化を本人に伝える。
     // 通知済み・両サイド死亡の場合は、このまま従来の案内（共同襲撃の確認／襲撃なし）へ進む
+    let wolfNotifiedNote = '';
     if (!row || !row.alive) {
       const chk = await checkRoleChangeNotice(seat, step.side, 'attack');
       if (chk.continues && !chk.notified) {
         showRoleChangeHandover(seat, step.side, '人狼', chk.otherRow, () => recordNightAction(seat, step.side, 'attack', null, '失敗・役職変化を通知'));
         return;
       }
+      if (chk.continues && chk.notified) wolfNotifiedNote = '（' + seat + '番の役職の変化は本人に通知済みです）';
     }
     if (nightData.wolfAttacks[step.side] != null) {
       // 二尾の人狼と人狼の両方が生存している場合だけ、人狼側の確認を挟む。
@@ -1381,12 +1398,12 @@ async function showNightStep() {
       const nibiRowW = stateOf(2, 'peach');
       const nibiAliveW = !!(nibiRowW && nibiRowW.alive);
       if (!(nibiAliveW && row && row.alive)) return nightAdvance();
-      nightPanel('next', '<b>' + sideName + '・人狼（' + seat + '番）</b>：襲撃対象は二尾の人狼と共同の' + nightData.wolfAttacks[step.side] + '番です。');
+      nightPanel('next', '<b>' + sideName + '・人狼（' + seat + '番）</b>：襲撃対象は二尾の人狼と共同の' + nightData.wolfAttacks[step.side] + '番です。' + wolfNotifiedNote);
       document.getElementById('btnNightNext').onclick = () => nightAdvance();
       return;
     }
     if (!row || !row.alive) {
-      nightPanel('next', '<b>' + sideName + 'の襲撃</b>：人狼・二尾の人狼とも死亡しているため、今夜の襲撃はありません。');
+      nightPanel('next', '<b>' + sideName + 'の襲撃</b>：人狼・二尾の人狼とも死亡しているため、今夜の襲撃はありません。' + wolfNotifiedNote);
       document.getElementById('btnNightNext').onclick = () => nightAdvance();
       return;
     }
