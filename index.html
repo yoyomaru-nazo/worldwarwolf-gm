@@ -114,6 +114,7 @@ let gameId = null;
 let gameDay = 1;
 let sideStates = [];   // 現在のサイド別ステータス
 let lastJudge = null;  // 直近の判定結果 {nejire, targets:[{seat, side}]}
+let votesLocked = false;  // 集計済み／夜フェーズ以降は、翌日になるまでバラ入力（票・放棄）をロックする
 
 async function loadGame() {
   const { data, error } = await sb.from('www_games').select('*').order('created_at', { ascending: false }).limit(1);
@@ -124,7 +125,11 @@ async function loadGame() {
     document.getElementById('status').textContent = 'ゲーム進行中: ' + gameDay + '日目 / フェーズ: ' + data[0].phase;
     document.getElementById('voteSection').style.display = 'block';
     document.getElementById('voteDay').textContent = gameDay;
+    // ロック判定：昼フェーズ以外、またはその日の投票が集計済み（confirmed）なら、翌日まで入力不可
+    const { data: vr } = await sb.from('www_vote_results').select('confirmed').eq('game_id', gameId).eq('day', gameDay).maybeSingle();
+    votesLocked = data[0].phase !== 'day' || !!(vr && vr.confirmed);
     buildVoteInputs();
+    applyVoteLock();
     renderBoard();
   } else {
     gameId = null;
@@ -303,8 +308,14 @@ function setSteppersEnabled(enabled) {
   document.querySelectorAll('.stepper button').forEach(b => { b.disabled = !enabled; });
 }
 
+// ロック状態を現在のステッパー全体（票・放棄）に反映する。入力欄を作り直した直後にも呼ぶ
+function applyVoteLock() {
+  setSteppersEnabled(!votesLocked);
+}
+
 document.getElementById('btnJudge').addEventListener('click', async () => {
   // 集計開始：ステッパーを無効化し、集計中ポップアップを出す
+  votesLocked = true;
   setSteppersEnabled(false);
   document.getElementById('btnRejudge').style.display = 'inline-block';
   await fetchStates();
@@ -327,6 +338,7 @@ document.getElementById('btnJudge').addEventListener('click', async () => {
   if (totalCast !== survivors) {
     await showPopup('票数が合いません。\n渡されたバラ＋放棄：' + totalCast + '票\n席に残っている人：' + survivors + '人\n入力を確認してください', '確認しました');
     // 判定には進まず、入力を直せる状態に戻す
+    votesLocked = false;
     setSteppersEnabled(true);
     document.getElementById('btnRejudge').style.display = 'none';
     return;
@@ -485,6 +497,7 @@ document.getElementById('btnExec').addEventListener('click', async () => {
 
 // 集計のやり直し（処刑確定前のみ想定）：ステッパーを再度有効化し、ボタンの使用済み表示を戻す
 document.getElementById('btnRejudge').addEventListener('click', () => {
+  votesLocked = false;
   setSteppersEnabled(true);
   lastJudge = null;
   document.getElementById('judgeResult').innerHTML = '';
@@ -510,6 +523,7 @@ document.getElementById('btnStart').addEventListener('click', async () => {
   const { data: g, error } = await sb.from('www_games').insert({ status: 'playing' }).select().single();
   if (error) { alert('ゲーム作成エラー: ' + error.message); return; }
   gameId = g.id;
+  votesLocked = false;
   for (const k of Object.keys(votesState)) delete votesState[k];
   abstainState = 0; document.getElementById('abstCount').textContent = '0';
   const players = [];
@@ -534,6 +548,7 @@ document.getElementById('btnReset').addEventListener('click', async () => {
   if (input.trim() !== today) { alert('日付が違います。削除を中止しました。'); return; }
   await sb.from('www_games').delete().eq('id', gameId);
   gameId = null;
+  votesLocked = false;
   for (const k of Object.keys(votesState)) delete votesState[k];
   loadGame();
 });
