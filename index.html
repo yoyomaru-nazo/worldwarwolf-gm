@@ -47,7 +47,7 @@
 </style>
 </head>
 <body>
-<h1 class="gm-only">WorldWarWolf GM管理（v0.4 夜処理）</h1>
+<h1 class="gm-only">WorldWarWolf GM管理（v0.5 天界確認）</h1>
 <div id="status" class="gm-only">接続中…</div>
 <div class="gm-only">
   <button class="start" id="btnStart">ゲーム開始（初期データ投入）</button>
@@ -1049,9 +1049,13 @@ async function resolveNight() {
   const before = {};
   sideStates.forEach(r => { before[r.seat + ':' + r.side] = { ...r }; });
   const cand = new Map();
-  const addCand = (seat, side) => {
+  const deathInfo = new Map();
+  const addCand = (seat, side, cause, guarded) => {
     const r = stateOf(seat, side);
-    if (r && r.alive) cand.set(seat + ':' + side, { seat, side });
+    if (r && r.alive) {
+      cand.set(seat + ':' + side, { seat, side });
+      deathInfo.set(seat + ':' + side, { cause, guarded: !!guarded });
+    }
   };
   // 人狼側の襲撃（同じサイドの護衛でのみ防げる）
   for (const side of ['red', 'white']) {
@@ -1061,18 +1065,18 @@ async function resolveNight() {
     if (PEACH_SEATS.includes(atk)) {
       if (atk === 7 && nightData.substitutes[side]) {
         const fs = actorSeatOf(side, '狂信者');
-        if (fs) addCand(fs, side);
-      } else addCand(atk, 'peach');
-    } else addCand(atk, side);
+        if (fs) addCand(fs, side, '狂信者の身代わり', nightData.guards[side] === fs);
+      } else addCand(atk, 'peach', '人狼の襲撃', false);
+    } else addCand(atk, side, '人狼の襲撃', false);
   }
   // 殺人鬼（模倣犯含む）の襲撃：両サイドに効く。人狼・二尾の人狼は殺せない。護衛された側は助かる
   const ka = nightData.killerAttack;
   if (ka != null && ![2, 9, 13].includes(ka)) {
     if (PEACH_SEATS.includes(ka)) {
-      if (nightData.guards.red !== ka && nightData.guards.white !== ka) addCand(ka, 'peach');
+      if (nightData.guards.red !== ka && nightData.guards.white !== ka) addCand(ka, 'peach', '殺人鬼の襲撃', false);
     } else {
-      if (nightData.guards.red !== ka) addCand(ka, 'red');
-      if (nightData.guards.white !== ka) addCand(ka, 'white');
+      if (nightData.guards.red !== ka) addCand(ka, 'red', '殺人鬼の襲撃', false);
+      if (nightData.guards.white !== ka) addCand(ka, 'white', '殺人鬼の襲撃', false);
     }
   }
   const deaths = [];
@@ -1110,8 +1114,39 @@ async function resolveNight() {
   for (const seat of revived) {
     await sb.from('www_side_states').update({ alive: true, pending_revive: false }).eq('game_id', gameId).eq('seat', seat).eq('side', 'peach');
   }
+  // 天界への移動確認：赤白両サイドで死亡したプレイヤーを、死亡原因と護衛の有無つきでGMに確認してもらう
+  await fetchStates();
+  const diedSeats = [...new Set([...cand.values()].map(c => c.seat))];
+  const fullyDead = [];
+  const continuations = [];
+  for (const seat of diedSeats) {
+    if (revived.includes(seat)) continue;
+    const rows = PEACH_SEATS.includes(seat) ? [stateOf(seat, 'peach')] : [stateOf(seat, 'red'), stateOf(seat, 'white')];
+    if (rows.every(r => r && !r.alive)) {
+      const parts = [];
+      if (PEACH_SEATS.includes(seat)) {
+        const info = deathInfo.get(seat + ':peach') || { cause: '襲撃' };
+        parts.push('桃サイド：' + info.cause + 'で死亡（護衛 赤' + (nightData.guards.red === seat ? 'あり' : 'なし') + '・白' + (nightData.guards.white === seat ? 'あり' : 'なし') + '）');
+      } else {
+        for (const side of ['red', 'white']) {
+          const info = deathInfo.get(seat + ':' + side);
+          if (info) parts.push(SIDE_NAME[side] + '：' + info.cause + 'で死亡（護衛' + (info.guarded ? 'あり' : 'なし') + '）');
+        }
+      }
+      let line = seat + '番さん：' + parts.join('、');
+      if (jibaku.includes(seat)) line += '（地縛霊になりました）';
+      fullyDead.push(line);
+    } else {
+      const aliveRow = rows.find(r => r && r.alive);
+      if (aliveRow) continuations.push(seat + '番は' + SIDE_NAME[aliveRow.side] + 'の' + aliveRow.active_role + 'として継続します。');
+    }
+  }
+  if (fullyDead.length) {
+    await showConfirmPopup('天界への移動が必要です。該当プレイヤーを天界へ移動してください。\n' + fullyDead.join('\n'), '天界へ移動しました');
+  }
   let summary = '朝になりました。\n';
   summary += deaths.length ? '昨晩の死亡者：' + deaths.join('、') + '\n' : '昨晩の死亡者はいませんでした。\n';
+  if (continuations.length) summary += continuations.join('\n') + '\n';
   if (revived.length) summary += revived.map(s => s + '番').join('、') + 'は襲撃されましたが、朝に復活しました。\n';
   if (jibaku.length) summary += jibaku.map(s => s + '番').join('、') + 'が地縛霊になりました。（ゲーム中1回だけ、朝が来る前に10文字まで発言できます）\n';
   await showPopup(summary, '確認しました');
