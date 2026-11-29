@@ -47,7 +47,7 @@
 </style>
 </head>
 <body>
-<h1 class="gm-only">WorldWarWolf GM管理（v0.11 同数1位は全員処刑）</h1>
+<h1 class="gm-only">WorldWarWolf GM管理（v0.12 霊媒はランダム結果通知）</h1>
 <div id="status" class="gm-only">接続中…</div>
 <div class="gm-only">
   <button class="start" id="btnStart">ゲーム開始（初期データ投入）</button>
@@ -928,8 +928,11 @@ async function showNightStep() {
         const tRow = stateOf(t.seat, t.side);
         if (tRow && !tRow.alive) diedOn.push({ seat: t.seat, side: t.side });
       }
-      const mine = diedOn.find(d => d.side === step.side) || diedOn.find(d => d.side === 'peach');
-      if (mine) readSeat = mine.seat;
+      // 候補が複数いる場合はランダムで1名の結果を伝える（資料ルール。2026-11-29ユーザー再確認）
+      // 結果には席も一緒に伝える（従来の表示形式のまま、対象の選び方だけがランダムになる）
+      const sameSide = diedOn.filter(d => d.side === step.side);
+      const candidates = sameSide.length ? sameSide : diedOn.filter(d => d.side === 'peach');
+      if (candidates.length) readSeat = candidates[Math.floor(Math.random() * candidates.length)].seat;
     }
     nightPanel('hand', '<b>' + sideName + '・霊媒師（' + seat + '番）</b>の霊媒です。' + seat + '番のプレイヤーに端末を渡してください。');
     document.getElementById('btnHandOver').onclick = async () => {
