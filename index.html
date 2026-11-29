@@ -54,7 +54,7 @@
 </style>
 </head>
 <body>
-<h1 class="gm-only">WorldWarWolf GM管理（v0.28 天界移動の受け渡し）</h1>
+<h1 class="gm-only">WorldWarWolf GM管理（v0.29 呼び戻しの確認順序）</h1>
 <div id="status" class="gm-only">接続中…</div>
 <div class="gm-only">
   <button class="start" id="btnStart">ゲーム開始（初期データ投入）</button>
@@ -1187,9 +1187,10 @@ async function showNightStep() {
       document.getElementById('btnHandOver').onclick = async () => {
         document.body.classList.add('player-mode');
         nightPanel('none', '');
+        // まず本人確認（自分の番号）をしてから、席に戻る指示を出す（2026-11-29ユーザー指摘）
+        await showPopup('あなたは' + seat + '番席のプレイヤーですか？正しければ、OKを押してください。', 'はい、私です');
         await showPopup('元の席に戻ってください。\n戻ったらOKを押してください。', '戻りました');
         if (notice) {
-          await showPopup('あなたは' + seat + '番席のプレイヤーですか？正しければ、OKを押してください。', 'はい、私です');
           await showPopup('あなたは能力を失いました。新しい役職は' + notice.otherRow.active_role + 'です。', '確認しました');
           await recordNightAction(seat, d.deadSide, notice.actionType, null, '失敗・役職変化を通知');
         }
