@@ -47,7 +47,7 @@
 </style>
 </head>
 <body>
-<h1 class="gm-only">WorldWarWolf GM管理（v0.10 襲撃対象の制限）</h1>
+<h1 class="gm-only">WorldWarWolf GM管理（v0.11 同数1位は全員処刑）</h1>
 <div id="status" class="gm-only">接続中…</div>
 <div class="gm-only">
   <button class="start" id="btnStart">ゲーム開始（初期データ投入）</button>
@@ -253,39 +253,46 @@ function changeVote(seat, color, delta) {
 // 戻り値: {nejire, targets:[{seat, side}]} targets が空なら処刑なし
 function judgeVotes(votes) {
   // votes: {seat: {r, w}}
-  let maxA = -1, seatA = null;
-  let maxR = -1, seatR = null;
-  let maxW = -1, seatW = null;
+  // 同数1位のルール（2026-11-29ユーザー確定）：同じ区分（桃／赤／白）で最多票が同数のプレイヤーが
+  // 複数いる場合、その全員が処刑対象になる。そのため最大値だけでなく、最大値に並んだ席を全部集める
+  let maxA = -1, maxR = -1, maxW = -1;
   for (let seat = 1; seat <= 14; seat++) {
     const v = votes[seat];
-    if (PEACH_SEATS.includes(seat)) {
-      const a = v.r + v.w;
-      if (a > maxA) { maxA = a; seatA = seat; }
-    } else {
-      if (v.r > maxR) { maxR = v.r; seatR = seat; }
-      if (v.w > maxW) { maxW = v.w; seatW = seat; }
+    if (PEACH_SEATS.includes(seat)) maxA = Math.max(maxA, v.r + v.w);
+    else { maxR = Math.max(maxR, v.r); maxW = Math.max(maxW, v.w); }
+  }
+  const seatsA = [], seatsR = [], seatsW = [];
+  for (let seat = 1; seat <= 14; seat++) {
+    const v = votes[seat];
+    if (PEACH_SEATS.includes(seat)) { if (v.r + v.w === maxA) seatsA.push(seat); }
+    else {
+      if (v.r === maxR) seatsR.push(seat);
+      if (v.w === maxW) seatsW.push(seat);
     }
   }
+  const seatA = seatsA[0], seatR = seatsR[0], seatW = seatsW[0];
+  const list = seats => seats.map(s => s + '番').join('・');
+  const targetsOf = (seats, side) => seats.map(seat => ({ seat, side }));
   // 全員0票なら処刑なし
   if (maxA <= 0 && maxR <= 0 && maxW <= 0) return { nejire: false, targets: [], reason: '全員0票のため、処刑はありません' };
   // ルール4: a最大 = r最大 または a最大 = w最大 → ねじれ・処刑なし
   // ただし0票同士の同数はねじれにしない（2026-11-29ユーザー確定）。例：赤14票・桃0票・白0票なら赤の最大が処刑対象
   if (maxA > 0 && (maxA === maxR || maxA === maxW)) return { nejire: true, targets: [], reason: 'ねじれ：桃の最大（' + maxA + '票）が' + (maxA === maxR && maxA === maxW ? '赤・白の最大' : (maxA === maxR ? '赤の最大' : '白の最大')) + 'と同数のため、処刑はありません' };
-  // ルール3: r最大 > a最大 > w最大 → ねじれ・r最大のみ処刑（w側も対称）
-  if (maxR > maxA && maxA > maxW) return { nejire: true, targets: [{ seat: seatR, side: 'red' }], reason: 'ねじれ：赤の最大（' + maxR + '票）＞桃の最大（' + maxA + '票）＞白の最大（' + maxW + '票）のため、赤の最大の' + seatR + '番が処刑対象です' };
-  if (maxW > maxA && maxA > maxR) return { nejire: true, targets: [{ seat: seatW, side: 'white' }], reason: 'ねじれ：白の最大（' + maxW + '票）＞桃の最大（' + maxA + '票）＞赤の最大（' + maxR + '票）のため、白の最大の' + seatW + '番が処刑対象です' };
-  // ルール1: a最大が一番大きい → 桃を処刑
-  if (maxA > maxR && maxA > maxW) return { nejire: false, targets: [{ seat: seatA, side: 'peach' }], reason: '桃の最大（' + maxA + '票）が赤（' + maxR + '票）・白（' + maxW + '票）より大きいため、' + seatA + '番（桃）が処刑対象です' };
-  // ルール2: r/w最大が一番大きい → その席のその色を処刑
+  // ルール3: r最大 > a最大 > w最大 → ねじれ・r最大のみ処刑（w側も対称）。同数1位は全員が対象
+  if (maxR > maxA && maxA > maxW) return { nejire: true, targets: targetsOf(seatsR, 'red'), reason: 'ねじれ：赤の最大（' + maxR + '票）＞桃の最大（' + maxA + '票）＞白の最大（' + maxW + '票）のため、赤の最大の' + list(seatsR) + 'が処刑対象です' };
+  if (maxW > maxA && maxA > maxR) return { nejire: true, targets: targetsOf(seatsW, 'white'), reason: 'ねじれ：白の最大（' + maxW + '票）＞桃の最大（' + maxA + '票）＞赤の最大（' + maxR + '票）のため、白の最大の' + list(seatsW) + 'が処刑対象です' };
+  // ルール1: a最大が一番大きい → 桃を処刑（同数1位は全員）
+  if (maxA > maxR && maxA > maxW) return { nejire: false, targets: targetsOf(seatsA, 'peach'), reason: '桃の最大（' + maxA + '票）が赤（' + maxR + '票）・白（' + maxW + '票）より大きいため、' + list(seatsA) + '（桃）が処刑対象です' };
+  // ルール2: r/w最大が一番大きい → その席のその色を処刑（同数1位は全員）
   // ※r最大 = w最大 > a最大 のケースは資料ルールに明記なし。両方を対象とする仮実装（要確認）
   if (maxR > maxA && maxW > maxA) {
-    if (maxR === maxW) return { nejire: false, targets: [{ seat: seatR, side: 'red' }, { seat: seatW, side: 'white' }], reason: '赤の最大（' + maxR + '票）と白の最大（' + maxW + '票）が同数で、桃の最大（' + maxA + '票）より大きいため、両方（' + seatR + '番の赤・' + seatW + '番の白）が処刑対象です' };
+    if (maxR === maxW) return { nejire: false, targets: [...targetsOf(seatsR, 'red'), ...targetsOf(seatsW, 'white')], reason: '赤の最大（' + maxR + '票）と白の最大（' + maxW + '票）が同数で、桃の最大（' + maxA + '票）より大きいため、両方（' + list(seatsR) + 'の赤・' + list(seatsW) + 'の白）が処刑対象です' };
     return maxR > maxW
-      ? { nejire: false, targets: [{ seat: seatR, side: 'red' }], reason: '赤の最大（' + maxR + '票）が最も大きいため、' + seatR + '番の赤サイドが処刑対象です' }
-      : { nejire: false, targets: [{ seat: seatW, side: 'white' }], reason: '白の最大（' + maxW + '票）が最も大きいため、' + seatW + '番の白サイドが処刑対象です' };
+      ? { nejire: false, targets: targetsOf(seatsR, 'red'), reason: '赤の最大（' + maxR + '票）が最も大きいため、' + list(seatsR) + 'の赤サイドが処刑対象です' }
+      : { nejire: false, targets: targetsOf(seatsW, 'white'), reason: '白の最大（' + maxW + '票）が最も大きいため、' + list(seatsW) + 'の白サイドが処刑対象です' };
   }
-  if (maxR > maxA) return { nejire: false, targets: [{ seat: seatR, side: 'red' }], reason: '赤の最大（' + maxR + '票）が最も大きいため、' + seatR + '番の赤サイドが処刑対象です' };
-  if (maxW > maxA) return { nejire: false, targets: [{ seat: seatW, side: 'white' }], reason: '白の最大（' + maxW + '票）が最も大きいため、' + seatW + '番の白サイドが処刑対象です' };
+  if (maxR > maxA) return { nejire: false, targets: targetsOf(seatsR, 'red'), reason: '赤の最大（' + maxR + '票）が最も大きいため、' + list(seatsR) + 'の赤サイドが処刑対象です' };
+  if (maxW > maxA) return { nejire: false, targets: targetsOf(seatsW, 'white'), reason: '白の最大（' + maxW + '票）が最も大きいため、' + list(seatsW) + 'の白サイドが処刑対象です' };
   return { nejire: false, targets: [], reason: '処刑対象はありません' };
 }
 
@@ -301,6 +308,18 @@ function confirmStepText() {
     ? '本日の処刑対象は' + lastJudge.targets.map(x => x.seat + '番さん').join('、') + 'です。'
     : '';
   return announce(t + '最後になにか、言い残したことがある人はいませんか？');
+}
+
+// 投票結果レコードから処刑対象の全員を取り出す。
+// 同数1位で3人以上になる場合に備え、対象リスト（execution_targets）を正とし、
+// 古いレコード（対象1・2人目のみ）にも対応する
+function execTargetsOf(vr) {
+  if (!vr) return [];
+  if (Array.isArray(vr.execution_targets) && vr.execution_targets.length) return vr.execution_targets;
+  const list = [];
+  if (vr.execution_seat) list.push({ seat: vr.execution_seat, side: vr.execution_side });
+  if (vr.execution_seat2) list.push({ seat: vr.execution_seat2, side: vr.execution_side2 });
+  return list;
 }
 
 function showPopup(text, checkLabel) {
@@ -526,6 +545,7 @@ document.getElementById('btnExec').addEventListener('click', async () => {
     game_id: gameId, day: gameDay, nejire: lastJudge.nejire,
     execution_seat: main.seat, execution_side: main.side,
     execution_seat2: second ? second.seat : null, execution_side2: second ? second.side : null,
+    execution_targets: lastJudge.targets,
     substitute_seat: substituteSeat, confirmed: true, abstentions: abstainState
   });
   document.getElementById('execStep').style.display = 'none';
@@ -810,11 +830,8 @@ async function showNightStep() {
     const { data: vr } = await sb.from('www_vote_results').select('*').eq('game_id', gameId).eq('day', gameDay).maybeSingle();
     const recalls = [];
     if (vr && vr.execution_seat) {
-      // 処刑対象（最大2人）：処刑されたサイドで死亡し、もう片方で生きていれば呼び戻す（身代わりで助かった場合は死亡していないので対象外）
-      const execRecords = [
-        { seat: vr.execution_seat, side: vr.execution_side },
-        { seat: vr.execution_seat2, side: vr.execution_side2 }
-      ].filter(r => r.seat);
+      // 処刑対象（同数1位で複数人あり）：処刑されたサイドで死亡し、もう片方で生きていれば呼び戻す（身代わりで助かった場合は死亡していないので対象外）
+      const execRecords = execTargetsOf(vr);
       for (const rec of execRecords) {
         const t = stateOf(rec.seat, rec.side);
         if (t && !t.alive && !PEACH_SEATS.includes(rec.seat)) {
@@ -907,11 +924,9 @@ async function showNightStep() {
         const fanRow = sideStates.find(x => x.seat === vr.substitute_seat && x.active_role === '狂信者');
         if (fanRow && !fanRow.alive) diedOn.push({ seat: vr.substitute_seat, side: fanRow.side });
       }
-      const tRow = stateOf(vr.execution_seat, vr.execution_side);
-      if (tRow && !tRow.alive) diedOn.push({ seat: vr.execution_seat, side: vr.execution_side });
-      if (vr.execution_seat2) {
-        const t2Row = stateOf(vr.execution_seat2, vr.execution_side2);
-        if (t2Row && !t2Row.alive) diedOn.push({ seat: vr.execution_seat2, side: vr.execution_side2 });
+      for (const t of execTargetsOf(vr)) {
+        const tRow = stateOf(t.seat, t.side);
+        if (tRow && !tRow.alive) diedOn.push({ seat: t.seat, side: t.side });
       }
       const mine = diedOn.find(d => d.side === step.side) || diedOn.find(d => d.side === 'peach');
       if (mine) readSeat = mine.seat;
@@ -976,7 +991,7 @@ async function showNightStep() {
     // 二尾が今日の昼に処刑されたかどうか（復活タイミングの案内用）
     let nibiExecutedToday = false;
     const { data: vrW } = await sb.from('www_vote_results').select('*').eq('game_id', gameId).eq('day', gameDay).maybeSingle();
-    if (vrW && ((vrW.execution_seat === 2 && vrW.execution_side === 'peach') || (vrW.execution_seat2 === 2 && vrW.execution_side2 === 'peach'))) nibiExecutedToday = true;
+    if (vrW && execTargetsOf(vrW).some(t => t.seat === 2 && t.side === 'peach')) nibiExecutedToday = true;
     if (!nibiAlive && !wolfAlive) {
       nightPanel('next', '<b>' + sideName + 'の襲撃</b>：二尾の人狼・人狼とも死亡しているため、今夜このサイドの襲撃はありません。');
       document.getElementById('btnNightNext').onclick = () => nightAdvance();
@@ -1228,7 +1243,7 @@ async function resolveNight() {
   const revivedExec = [];
   {
     const { data: vrExec } = await sb.from('www_vote_results').select('*').eq('game_id', gameId).eq('day', gameDay).maybeSingle();
-    if (vrExec && ((vrExec.execution_seat === 2 && vrExec.execution_side === 'peach') || (vrExec.execution_seat2 === 2 && vrExec.execution_side2 === 'peach'))) {
+    if (vrExec && execTargetsOf(vrExec).some(t => t.seat === 2 && t.side === 'peach')) {
       await fetchStates();
       const cur = stateOf(2, 'peach');
       const partnerAlive = [before['13:red'], before['9:white']].some(r => r && r.alive);
