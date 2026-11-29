@@ -47,7 +47,7 @@
 </style>
 </head>
 <body>
-<h1 class="gm-only">WorldWarWolf GM管理（v0.6.1 襲撃結果確認）</h1>
+<h1 class="gm-only">WorldWarWolf GM管理（v0.7 襲撃の都度確認）</h1>
 <div id="status" class="gm-only">接続中…</div>
 <div class="gm-only">
   <button class="start" id="btnStart">ゲーム開始（初期データ投入）</button>
@@ -711,7 +711,7 @@ function fillTargetSelect(defaultSeat) {
 // プレイヤーに端末を渡す：GM情報（役職一覧・投票結果など）を隠し、対象選択だけを見せる。
 // 最初に「あなたは〇番席のプレイヤーですか？」の本人確認（チェック＋OK）を出す。
 // onDecide(target) が false を返したら選択画面に留まる（護衛の連続チェックなど）
-async function showPlayerSelect(actorSeat, defaultSeat, onDecide) {
+async function showPlayerSelect(actorSeat, defaultSeat, onDecide, onAfterReturn) {
   document.body.classList.add('player-mode');
   nightPanel('none', '');
   await showPopup('あなたは' + actorSeat + '番席のプレイヤーですか？正しければ、OKを押してください。', 'はい、私です');
@@ -727,6 +727,8 @@ async function showPlayerSelect(actorSeat, defaultSeat, onDecide) {
     // 結果を見た直後にGM画面へ戻すと危険なので、まず返却案内を出し、GMが中央を5回タップしたら次へ進む
     await waitReturnToGM();
     document.body.classList.remove('player-mode');
+    // 端末がGMに戻ったあと、次の処理に入る前にGMだけに確認を見せる（襲撃の都度確認など）
+    if (onAfterReturn) await onAfterReturn(target);
     nightAdvance();
   };
 }
@@ -746,6 +748,41 @@ function waitReturnToGM() {
       }
     };
   });
+}
+
+// 襲撃の都度確認（GM用）：端末がGMに戻った直後に、その襲撃と同サイドの護衛の突き合わせをGMだけに表示する。
+// 最終的な死亡・復活・身代わりの確定は夜の解決（朝のサマリー）で行うため、ここでは護衛の成否を中心に表示する
+async function showWolfAttackCheckGM(side, target) {
+  const guard = nightData.guards[side];
+  const guardText = guard == null ? '護衛の記録がありません' : guard + '番';
+  let verdict;
+  if (guard === target) {
+    verdict = '→ ' + SIDE_NAME[side] + 'の騎士の護衛が成功しています。この襲撃で' + target + '番は死亡しません。';
+  } else if (target === 7) {
+    verdict = '→ 護衛は成功していません。このあと狂信者の身代わり確認を行います。身代わりがなければ7番（桃）は死亡します（夜の解決で反映）。';
+  } else if (PEACH_SEATS.includes(target)) {
+    verdict = '→ 護衛は成功していません。この襲撃で' + target + '番（桃）は死亡します（夜の解決で反映。復活の対象の場合は朝に復活します）。';
+  } else {
+    verdict = '→ 護衛は成功していません。この襲撃で' + target + '番の' + SIDE_NAME[side] + 'は死亡します（夜の解決で反映。復活の対象の場合は朝に復活します）。';
+  }
+  await showPopup('襲撃の確認（GM用）\n' + SIDE_NAME[side] + 'の襲撃対象：' + target + '番\n' + SIDE_NAME[side] + 'の騎士の護衛先：' + guardText + '\n' + verdict, '確認しました');
+}
+
+async function showKillerAttackCheckGM(target) {
+  const gr = nightData.guards.red, gw = nightData.guards.white;
+  const head = '襲撃の確認（GM用）\n殺人鬼の襲撃対象：' + target + '番\n赤サイドの騎士の護衛先：' + (gr == null ? 'なし' : gr + '番') + '／白サイドの騎士の護衛先：' + (gw == null ? 'なし' : gw + '番') + '\n';
+  let verdict;
+  if ([2, 9, 13].includes(target)) {
+    verdict = '→ 対象は人狼のため、殺人鬼では殺害できません。' + target + '番は生存します。';
+  } else if (PEACH_SEATS.includes(target)) {
+    verdict = (gr === target || gw === target)
+      ? '→ 騎士の護衛が成功しています。' + target + '番（桃）は生存します。'
+      : '→ 護衛は成功していません。この襲撃で' + target + '番（桃）は死亡します（夜の解決で反映。復活の対象の場合は朝に復活します）。';
+  } else {
+    const part = (side, g) => g === target ? SIDE_NAME[side] + 'は護衛が成功して生存' : SIDE_NAME[side] + 'は護衛なしで死亡';
+    verdict = '→ ' + part('red', gr) + '、' + part('white', gw) + 'します（夜の解決で反映）。';
+  }
+  await showPopup(head + verdict, '確認しました');
 }
 
 function humanOrNot(seat, side) {
@@ -932,7 +969,7 @@ async function showNightStep() {
         nightData.wolfAttacks[step.side] = target;
         await recordNightAction(repSeat, step.side, 'attack', target, '襲撃');
         await showPopup('決定しました。GMに端末を戻してください。', '確認しました');
-      });
+      }, (target) => showWolfAttackCheckGM(step.side, target));
     };
     return;
   }
@@ -956,7 +993,7 @@ async function showNightStep() {
         nightData.wolfAttacks[step.side] = target;
         await recordNightAction(seat, step.side, 'attack', target, '襲撃');
         await showPopup('決定しました。GMに端末を戻してください。', '確認しました');
-      });
+      }, (target) => showWolfAttackCheckGM(step.side, target));
     };
     return;
   }
@@ -1058,7 +1095,7 @@ async function showNightStep() {
         nightData.killerAttack = target;
         await recordNightAction(actor.seat, actor.side, 'killer_attack', target, '襲撃');
         await showPopup('決定しました。GMに端末を戻してください。', '確認しました');
-      });
+      }, (target) => showKillerAttackCheckGM(target));
     };
     return;
   }
