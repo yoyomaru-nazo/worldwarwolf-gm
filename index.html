@@ -42,7 +42,7 @@
 </style>
 </head>
 <body>
-<h1>WorldWarWolf GM管理（v0.3 投票フロー改良）</h1>
+<h1>WorldWarWolf GM管理（v0.4 夜処理）</h1>
 <div id="status">接続中…</div>
 <div>
   <button class="start" id="btnStart">ゲーム開始（初期データ投入）</button>
@@ -86,6 +86,22 @@
       </div>
       <button class="exec" id="btnExec">処刑を確定する</button>
     </div>
+  </div>
+</div>
+
+<div id="nightSection" style="display:none">
+  <h2>夜の処理（<span id="nightDay"></span>日目）</h2>
+  <div id="nightStepInfo" style="margin:10px 0"></div>
+  <div id="nightTargetWrap" style="display:none">
+    対象：<select id="nightTarget"></select>
+    <button class="judge" id="btnNightOk">決定する</button>
+  </div>
+  <div id="nightSubWrap" style="display:none">
+    <button class="judge" id="btnSubYes">身代わりする</button>
+    <button id="btnSubNo">身代わりしない</button>
+  </div>
+  <div id="nightNextWrap" style="display:none">
+    <button class="judge" id="btnNightNext">次へ進む</button>
   </div>
 </div>
 
@@ -139,6 +155,13 @@ async function loadGame() {
     } else {
       const bj = document.getElementById('btnJudge');
       if (bj.textContent !== '集計済み ✓') bj.disabled = false;
+    }
+    // 夜フェーズなら夜UIを出す（それ以外では隠す）
+    if (data[0].phase === 'night') {
+      initNight();
+    } else {
+      document.getElementById('nightSection').style.display = 'none';
+      nightInitKey = null;
     }
     renderBoard();
   } else {
@@ -573,6 +596,419 @@ document.getElementById('btnReset').addEventListener('click', async () => {
   for (const k of Object.keys(votesState)) delete votesState[k];
   loadGame();
 });
+
+// ===== 夜の処理 =====
+// 進行順（2026-11-29ユーザー確定）：赤の一式 → 白の一式 → 殺人鬼（事前確認→襲撃）→ 朝の解決
+// 1サイドの内訳は資料の夜間処理チェックリスト通り：占い師→霊媒師→騎士→二尾の人狼→人狼→狂信者
+let nightSteps = [];
+let nightStepIdx = 0;
+let nightData = { guards: {}, wolfAttacks: {}, substitutes: {}, killerAttack: null, killerActor: null };
+let nightInitKey = null;  // 夜UIを初期化済みの gameId:day（再読み込み時の二重初期化防止）
+
+const NON_HUMAN = ['人狼', '二尾の人狼', '宇宙人'];  // 人外（占い・霊媒の判定）
+const SIDE_NAME = { red: '赤サイド', white: '白サイド', peach: '桃' };
+
+function actorSeatOf(side, role) {
+  const r = sideStates.find(x => x.side === side && x.active_role === role);
+  return r ? r.seat : null;
+}
+
+function buildNightSteps() {
+  nightSteps = [];
+  for (const side of ['red', 'white']) {
+    nightSteps.push({ type: 'divine', side });
+    nightSteps.push({ type: 'medium', side });
+    nightSteps.push({ type: 'guard', side });
+    nightSteps.push({ type: 'wolf2', side });
+    nightSteps.push({ type: 'wolf', side });
+    nightSteps.push({ type: 'substitute', side });
+  }
+  nightSteps.push({ type: 'killerPre' });
+  nightSteps.push({ type: 'killerAttack' });
+  nightSteps.push({ type: 'resolve' });
+}
+
+async function recordNightAction(actorSeat, actorSide, actionType, targetSeat, result) {
+  await sb.from('www_night_actions').insert({
+    game_id: gameId, day: gameDay, step_order: nightStepIdx + 1,
+    actor_seat: actorSeat, actor_side: actorSide, action_type: actionType,
+    target_seat: targetSeat, result
+  });
+}
+
+async function nightAdvance() {
+  nightStepIdx++;
+  await sb.from('www_games').update({ night_step: nightStepIdx }).eq('id', gameId);
+  showNightStep();
+}
+
+// 夜UIの初期化（フェーズが night のとき loadGame から呼ばれる）。その夜の行動記録から状態を復元する
+async function initNight() {
+  const key = gameId + ':' + gameDay;
+  if (nightInitKey === key) return;
+  nightInitKey = key;
+  document.getElementById('nightSection').style.display = 'block';
+  document.getElementById('nightDay').textContent = gameDay;
+  await fetchStates();
+  nightData = { guards: {}, wolfAttacks: {}, substitutes: {}, killerAttack: null, killerActor: null };
+  const { data: acts } = await sb.from('www_night_actions').select('*').eq('game_id', gameId).eq('day', gameDay).order('step_order');
+  (acts || []).forEach(a => {
+    if (a.action_type === 'guard') nightData.guards[a.actor_side] = a.target_seat;
+    if (a.action_type === 'attack' && (a.actor_side === 'red' || a.actor_side === 'white')) nightData.wolfAttacks[a.actor_side] = a.target_seat;
+    if (a.action_type === 'substitute') nightData.substitutes[a.actor_side] = (a.result === 'する');
+    if (a.action_type === 'killer_attack') nightData.killerAttack = a.target_seat;
+  });
+  const mimic = sideStates.find(x => x.active_role === '模倣犯');
+  nightData.killerActor = mimic ? { seat: mimic.seat, side: mimic.side } : { seat: 7, side: 'peach' };
+  const { data: g } = await sb.from('www_games').select('night_step').eq('id', gameId).single();
+  nightStepIdx = g ? (g.night_step || 0) : 0;
+  buildNightSteps();
+  showNightStep();
+}
+
+function nightPanel(mode, infoHtml) {
+  document.getElementById('nightStepInfo').innerHTML = infoHtml;
+  document.getElementById('nightTargetWrap').style.display = mode === 'target' ? 'block' : 'none';
+  document.getElementById('nightSubWrap').style.display = mode === 'sub' ? 'block' : 'none';
+  document.getElementById('nightNextWrap').style.display = mode === 'next' ? 'block' : 'none';
+}
+
+function fillTargetSelect(defaultSeat) {
+  const sel = document.getElementById('nightTarget');
+  sel.innerHTML = '';
+  for (let seat = 1; seat <= 14; seat++) {
+    const opt = document.createElement('option');
+    opt.value = seat;
+    opt.textContent = seat + '番' + (PEACH_SEATS.includes(seat) ? '（桃）' : '');
+    sel.appendChild(opt);
+  }
+  if (defaultSeat) sel.value = defaultSeat;
+}
+
+function humanOrNot(seat, side) {
+  const sides = PEACH_SEATS.includes(seat) ? ['peach'] : [side];
+  const r = stateOf(seat, sides[0]);
+  if (!r) return '人';
+  return NON_HUMAN.includes(r.active_role) ? '人外' : '人';
+}
+
+async function showNightStep() {
+  await fetchStates();
+  const step = nightSteps[nightStepIdx];
+  const info = document.getElementById('nightStepInfo');
+  if (!step) { nightPanel('none', '夜の処理は完了しています。'); return; }
+  const sideName = step.side ? SIDE_NAME[step.side] : '';
+
+  if (step.type === 'divine' || step.type === 'medium') {
+    const role = step.type === 'divine' ? '占い師' : '霊媒師';
+    const seat = actorSeatOf(step.side, role);
+    const row = stateOf(seat, step.side);
+    if (!row || !row.alive) {
+      await recordNightAction(seat, step.side, step.type, null, '失敗');
+      await showPopup(seat + '番（' + role + '）は' + sideName + 'で死亡しているため、' + (step.type === 'divine' ? '占い' : '霊媒') + 'は失敗です。', '確認しました');
+      return nightAdvance();
+    }
+    let defaultSeat = null;
+    if (step.type === 'medium') {
+      const { data: vr } = await sb.from('www_vote_results').select('*').eq('game_id', gameId).eq('day', gameDay).maybeSingle();
+      const execSeat = vr ? (vr.substitute_seat ?? vr.execution_seat) : null;
+      if (!execSeat) {
+        await recordNightAction(seat, step.side, 'medium', null, '失敗');
+        await showPopup('本日の処刑者はいないため、霊媒は失敗です。', '確認しました');
+        return nightAdvance();
+      }
+      defaultSeat = execSeat;
+    }
+    nightPanel('target', '<b>' + sideName + '・' + role + '（' + seat + '番）</b>の' + (step.type === 'divine' ? '占い' : '霊媒') + 'です。対象を選んでください。');
+    fillTargetSelect(defaultSeat);
+    document.getElementById('btnNightOk').onclick = async () => {
+      const target = +document.getElementById('nightTarget').value;
+      const result = humanOrNot(target, step.side);
+      await recordNightAction(seat, step.side, step.type, target, result);
+      await showPopup(target + '番は' + sideName + 'では「' + result + '」です。', '確認しました');
+      nightAdvance();
+    };
+    return;
+  }
+
+  if (step.type === 'guard') {
+    const seat = actorSeatOf(step.side, '騎士');
+    const row = stateOf(seat, step.side);
+    if (!row || !row.alive) {
+      await recordNightAction(seat, step.side, 'guard', null, '失敗');
+      await showPopup(seat + '番（騎士）は' + sideName + 'で死亡しているため、護衛は失敗です。', '確認しました');
+      return nightAdvance();
+    }
+    nightPanel('target', '<b>' + sideName + '・騎士（' + seat + '番）</b>の護衛です。護衛する対象を選んでください。（同じ人を2夜連続では護衛できません）');
+    fillTargetSelect(null);
+    document.getElementById('btnNightOk').onclick = async () => {
+      const target = +document.getElementById('nightTarget').value;
+      // 2夜連続で同じ人を護衛できない
+      const { data: prev } = await sb.from('www_night_actions').select('*')
+        .eq('game_id', gameId).eq('day', gameDay - 1).eq('action_type', 'guard').eq('actor_side', step.side).maybeSingle();
+      if (prev && prev.target_seat === target) {
+        await showPopup('昨晩と同じ人は護衛できません。別の人を選んでください。', '確認しました');
+        return;
+      }
+      nightData.guards[step.side] = target;
+      await recordNightAction(seat, step.side, 'guard', target, '護衛');
+      await showPopup(target + '番を' + sideName + 'で護衛します。', '確認しました');
+      nightAdvance();
+    };
+    return;
+  }
+
+  if (step.type === 'wolf2') {
+    const nibi = stateOf(2, 'peach');
+    if (!nibi || !nibi.alive) {
+      nightPanel('next', '<b>' + sideName + 'の襲撃</b>：二尾の人狼は死亡しています。このサイドの襲撃対象は人狼のステップで決めます。');
+      document.getElementById('btnNightNext').onclick = () => nightAdvance();
+      return;
+    }
+    nightPanel('target', '<b>' + sideName + 'の襲撃</b>：二尾の人狼（2番）と人狼が共同で襲撃します。襲撃対象を選んでください。');
+    fillTargetSelect(null);
+    document.getElementById('btnNightOk').onclick = async () => {
+      const target = +document.getElementById('nightTarget').value;
+      nightData.wolfAttacks[step.side] = target;
+      await recordNightAction(2, step.side, 'attack', target, '襲撃');
+      await showPopup(sideName + 'の襲撃対象は' + target + '番です。', '確認しました');
+      nightAdvance();
+    };
+    return;
+  }
+
+  if (step.type === 'wolf') {
+    const seat = actorSeatOf(step.side, '人狼');
+    const row = seat ? stateOf(seat, step.side) : null;
+    if (nightData.wolfAttacks[step.side] != null) {
+      nightPanel('next', '<b>' + sideName + '・人狼（' + seat + '番）</b>：襲撃対象は二尾の人狼と共同の' + nightData.wolfAttacks[step.side] + '番です。' + (row && row.alive ? '' : '（人狼は死亡していますが、二尾の襲撃は行われます）'));
+      document.getElementById('btnNightNext').onclick = () => nightAdvance();
+      return;
+    }
+    if (!row || !row.alive) {
+      nightPanel('next', '<b>' + sideName + 'の襲撃</b>：人狼・二尾の人狼とも死亡しているため、今夜の襲撃はありません。');
+      document.getElementById('btnNightNext').onclick = () => nightAdvance();
+      return;
+    }
+    nightPanel('target', '<b>' + sideName + '・人狼（' + seat + '番）</b>の襲撃です。襲撃対象を選んでください。');
+    fillTargetSelect(null);
+    document.getElementById('btnNightOk').onclick = async () => {
+      const target = +document.getElementById('nightTarget').value;
+      nightData.wolfAttacks[step.side] = target;
+      await recordNightAction(seat, step.side, 'attack', target, '襲撃');
+      await showPopup(sideName + 'の襲撃対象は' + target + '番です。', '確認しました');
+      nightAdvance();
+    };
+    return;
+  }
+
+  if (step.type === 'substitute') {
+    const seat = actorSeatOf(step.side, '狂信者');
+    const row = seat ? stateOf(seat, step.side) : null;
+    const atk = nightData.wolfAttacks[step.side];
+    const guarded = nightData.guards[step.side] === 7;
+    if (atk !== 7) {
+      nightPanel('next', '<b>' + sideName + '・狂信者（' + seat + '番）</b>：今夜、7番（殺人鬼）は襲撃されていません。身代わりは不要です。');
+      document.getElementById('btnNightNext').onclick = () => nightAdvance();
+      return;
+    }
+    if (guarded) {
+      nightPanel('next', '<b>' + sideName + '・狂信者（' + seat + '番）</b>：7番は騎士に護衛されました。身代わりは不要です。');
+      document.getElementById('btnNightNext').onclick = () => nightAdvance();
+      return;
+    }
+    if (!row || !row.alive) {
+      nightPanel('next', '<b>' + sideName + '・狂信者</b>：狂信者は死亡しているため、身代わりはできません。');
+      document.getElementById('btnNightNext').onclick = () => nightAdvance();
+      return;
+    }
+    nightPanel('sub', '<b>' + sideName + '・狂信者（' + seat + '番）</b>：7番（殺人鬼）が襲撃されました。身代わりしますか？');
+    document.getElementById('btnSubYes').onclick = async () => {
+      nightData.substitutes[step.side] = true;
+      await recordNightAction(seat, step.side, 'substitute', 7, 'する');
+      nightAdvance();
+    };
+    document.getElementById('btnSubNo').onclick = async () => {
+      nightData.substitutes[step.side] = false;
+      await recordNightAction(seat, step.side, 'substitute', 7, 'しない');
+      nightAdvance();
+    };
+    return;
+  }
+
+  if (step.type === 'killerPre') {
+    const seat7 = stateOf(7, 'peach');
+    if (seat7 && seat7.alive) {
+      nightData.killerActor = { seat: 7, side: 'peach' };
+      nightPanel('next', '<b>殺人鬼の事前確認</b>：殺人鬼（7番）は生きています。このまま襲撃に進みます。');
+      document.getElementById('btnNightNext').onclick = () => nightAdvance();
+      return;
+    }
+    const cands = [];
+    for (const side of ['red', 'white']) {
+      const s = actorSeatOf(side, '狂信者');
+      const r = s ? stateOf(s, side) : null;
+      if (r && r.alive) cands.push({ seat: s, side });
+    }
+    if (cands.length === 0) {
+      nightData.killerActor = null;
+      await showPopup('殺人鬼は死亡しており、狂信者も生きていないため、今夜の殺人鬼の襲撃はありません。', '確認しました');
+      return nightAdvance();
+    }
+    const transform = async (cand) => {
+      await sb.from('www_side_states').update({ active_role: '模倣犯' })
+        .eq('game_id', gameId).eq('seat', cand.seat).eq('side', cand.side);
+      nightData.killerActor = { seat: cand.seat, side: cand.side };
+      await fetchStates();
+      await showPopup(cand.seat + '番（' + SIDE_NAME[cand.side] + 'の狂信者）が模倣犯になりました。', '確認しました');
+      nightAdvance();
+    };
+    if (cands.length === 1) {
+      nightPanel('next', '<b>殺人鬼の事前確認</b>：殺人鬼（7番）は死亡しています。' + cands[0].seat + '番（' + SIDE_NAME[cands[0].side] + 'の狂信者）が模倣犯になります。');
+      document.getElementById('btnNightNext').onclick = () => transform(cands[0]);
+      return;
+    }
+    // 両サイドに狂信者が生きている場合は、GMがどちらを模倣犯にするか選ぶ
+    nightPanel('target', '<b>殺人鬼の事前確認</b>：殺人鬼（7番）は死亡しています。両サイドに狂信者が生きています。どちらを模倣犯にしますか？');
+    const sel = document.getElementById('nightTarget');
+    sel.innerHTML = '';
+    cands.forEach(c => {
+      const opt = document.createElement('option');
+      opt.value = c.seat + ':' + c.side;
+      opt.textContent = c.seat + '番（' + SIDE_NAME[c.side] + 'の狂信者）';
+      sel.appendChild(opt);
+    });
+    document.getElementById('btnNightOk').onclick = async () => {
+      const [s, sd] = sel.value.split(':');
+      transform({ seat: +s, side: sd });
+    };
+    return;
+  }
+
+  if (step.type === 'killerAttack') {
+    const actor = nightData.killerActor;
+    if (!actor) {
+      nightPanel('next', '<b>殺人鬼の襲撃</b>：今夜の襲撃はありません。');
+      document.getElementById('btnNightNext').onclick = () => nightAdvance();
+      return;
+    }
+    const label = actor.seat === 7 ? '殺人鬼（7番）' : '模倣犯（' + actor.seat + '番）';
+    nightPanel('target', '<b>' + label + '</b>の襲撃です。襲撃対象を選んでください。（人狼・二尾の人狼は殺せません。護衛された側は助かります）');
+    fillTargetSelect(null);
+    document.getElementById('btnNightOk').onclick = async () => {
+      const target = +document.getElementById('nightTarget').value;
+      nightData.killerAttack = target;
+      await recordNightAction(actor.seat, actor.side, 'killer_attack', target, '襲撃');
+      await showPopup('襲撃対象は' + target + '番です。', '確認しました');
+      nightAdvance();
+    };
+    return;
+  }
+
+  if (step.type === 'resolve') {
+    nightPanel('next', '<b>夜の終わり</b>：すべての夜の処理が終わりました。結果を反映して朝を迎えます。');
+    document.getElementById('btnNightNext').textContent = '朝を迎える（結果を反映）';
+    document.getElementById('btnNightNext').onclick = async () => {
+      document.getElementById('btnNightNext').textContent = '次へ進む';
+      await resolveNight();
+    };
+    return;
+  }
+}
+
+// 夜の解決：護衛との照合、殺人鬼の両サイド死亡、身代わり、復活（仮死）、地縛霊判定を行い、朝のサマリーを出す
+async function resolveNight() {
+  await fetchStates();
+  const before = {};
+  sideStates.forEach(r => { before[r.seat + ':' + r.side] = { ...r }; });
+  const cand = new Map();
+  const addCand = (seat, side) => {
+    const r = stateOf(seat, side);
+    if (r && r.alive) cand.set(seat + ':' + side, { seat, side });
+  };
+  // 人狼側の襲撃（同じサイドの護衛でのみ防げる）
+  for (const side of ['red', 'white']) {
+    const atk = nightData.wolfAttacks[side];
+    if (atk == null) continue;
+    if (nightData.guards[side] === atk) continue;
+    if (PEACH_SEATS.includes(atk)) {
+      if (atk === 7 && nightData.substitutes[side]) {
+        const fs = actorSeatOf(side, '狂信者');
+        if (fs) addCand(fs, side);
+      } else addCand(atk, 'peach');
+    } else addCand(atk, side);
+  }
+  // 殺人鬼（模倣犯含む）の襲撃：両サイドに効く。人狼・二尾の人狼は殺せない。護衛された側は助かる
+  const ka = nightData.killerAttack;
+  if (ka != null && ![2, 9, 13].includes(ka)) {
+    if (PEACH_SEATS.includes(ka)) {
+      if (nightData.guards.red !== ka && nightData.guards.white !== ka) addCand(ka, 'peach');
+    } else {
+      if (nightData.guards.red !== ka) addCand(ka, 'red');
+      if (nightData.guards.white !== ka) addCand(ka, 'white');
+    }
+  }
+  const deaths = [];
+  const revived = [];
+  for (const { seat, side } of cand.values()) {
+    // 復活判定：二尾の人狼は相方の人狼（赤13・白9）のどちらかが生きている間は死なない。
+    // 宇宙人は相方（5⇔14）が生きている間は死なない。判定は夜開始時点の状態で行う
+    let revive = false;
+    if (seat === 2) revive = [before['13:red'], before['9:white']].some(r => r && r.alive);
+    if (seat === 5) revive = !!(before['14:peach'] && before['14:peach'].alive);
+    if (seat === 14) revive = !!(before['5:peach'] && before['5:peach'].alive);
+    if (revive) {
+      await sb.from('www_side_states').update({ alive: false, pending_revive: true }).eq('game_id', gameId).eq('seat', seat).eq('side', side);
+      revived.push(seat);
+    } else {
+      await sb.from('www_side_states').update({ alive: false }).eq('game_id', gameId).eq('seat', seat).eq('side', side);
+    }
+    deaths.push(seat + '番（' + SIDE_NAME[side] + '）');
+  }
+  // 地縛霊判定：村人陣営（宇宙人を除く）が、同じ夜に赤白両サイドで死亡したら地縛霊になる
+  await fetchStates();
+  const jibaku = [];
+  for (let seat = 1; seat <= 14; seat++) {
+    if (PEACH_SEATS.includes(seat)) continue;
+    const r0 = before[seat + ':red'], w0 = before[seat + ':white'];
+    const r1 = stateOf(seat, 'red'), w1 = stateOf(seat, 'white');
+    const eligible = ['村人', '占い師', '霊媒師', '騎士'];
+    if (r0 && w0 && r0.alive && w0.alive && r1 && w1 && !r1.alive && !w1.alive
+      && eligible.includes(r0.active_role) && eligible.includes(w0.active_role)) {
+      await sb.from('www_players').update({ is_jibakurei: true }).eq('game_id', gameId).eq('seat', seat);
+      jibaku.push(seat);
+    }
+  }
+  // 復活の反映（夜の間は死亡表示、朝に復活）
+  for (const seat of revived) {
+    await sb.from('www_side_states').update({ alive: true, pending_revive: false }).eq('game_id', gameId).eq('seat', seat).eq('side', 'peach');
+  }
+  let summary = '朝になりました。\n';
+  summary += deaths.length ? '昨晩の死亡者：' + deaths.join('、') + '\n' : '昨晩の死亡者はいませんでした。\n';
+  if (revived.length) summary += revived.map(s => s + '番').join('、') + 'は襲撃されましたが、朝に復活しました。\n';
+  if (jibaku.length) summary += jibaku.map(s => s + '番').join('、') + 'が地縛霊になりました。（ゲーム中1回だけ、朝が来る前に10文字まで発言できます）\n';
+  await showPopup(summary, '確認しました');
+  // 次の日へ
+  await sb.from('www_games').update({ current_day: gameDay + 1, phase: 'day', night_step: 0 }).eq('id', gameId);
+  nightInitKey = null;
+  document.getElementById('nightSection').style.display = 'none';
+  resetDayUI();
+  loadGame();
+}
+
+function resetDayUI() {
+  for (const k of Object.keys(votesState)) delete votesState[k];
+  abstainState = 0;
+  document.getElementById('abstCount').textContent = '0';
+  lastJudge = null;
+  votesLocked = false;
+  const bj = document.getElementById('btnJudge');
+  bj.disabled = false; bj.textContent = '集計して判定する';
+  document.getElementById('btnRejudge').style.display = 'none';
+  document.getElementById('btnToNight').style.display = 'none';
+  document.getElementById('judgeResult').innerHTML = '';
+  document.getElementById('execStep').style.display = 'none';
+}
 
 // Realtime: 他端末の変更を即時反映
 sb.channel('www-sync')
