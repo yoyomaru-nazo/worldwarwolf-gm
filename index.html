@@ -54,7 +54,7 @@
 </style>
 </head>
 <body>
-<h1 class="gm-only">WorldWarWolf GM管理（v0.16 検証不具合の修正）</h1>
+<h1 class="gm-only">WorldWarWolf GM管理（v0.17 赤白それぞれ処刑）</h1>
 <div id="status" class="gm-only">接続中…</div>
 <div class="gm-only">
   <button class="start" id="btnStart">ゲーム開始（初期データ投入）</button>
@@ -339,13 +339,10 @@ function judgeVotes(votes) {
   if (maxW > maxA && maxA > maxR) return { nejire: true, targets: targetsOf(seatsW, 'white'), reason: 'ねじれ：白の最大（' + maxW + '票）＞桃の最大（' + maxA + '票）＞赤の最大（' + maxR + '票）のため、白の最大の' + list(seatsW) + 'が処刑対象です' };
   // ルール1: a最大が一番大きい → 桃を処刑（同数1位は全員）
   if (maxA > maxR && maxA > maxW) return { nejire: false, targets: targetsOf(seatsA, 'peach'), reason: '桃の最大（' + maxA + '票）が赤（' + maxR + '票）・白（' + maxW + '票）より大きいため、' + list(seatsA) + '（桃）が処刑対象です' };
-  // ルール2: r/w最大が一番大きい → その席のその色を処刑（同数1位は全員）
-  // ※r最大 = w最大 > a最大 のケースは資料ルールに明記なし。両方を対象とする仮実装（要確認）
+  // ルール2: 赤の最大と白の最大は、それぞれ処刑対象になる（2026-11-29ユーザー確定）。
+  // 両方とも桃の最大より大きければ、両方とも処刑対象（赤と白で票数が違っても同様）
   if (maxR > maxA && maxW > maxA) {
-    if (maxR === maxW) return { nejire: false, targets: [...targetsOf(seatsR, 'red'), ...targetsOf(seatsW, 'white')], reason: '赤の最大（' + maxR + '票）と白の最大（' + maxW + '票）が同数で、桃の最大（' + maxA + '票）より大きいため、両方（' + list(seatsR) + 'の赤・' + list(seatsW) + 'の白）が処刑対象です' };
-    return maxR > maxW
-      ? { nejire: false, targets: targetsOf(seatsR, 'red'), reason: '赤の最大（' + maxR + '票）が最も大きいため、' + list(seatsR) + 'の赤サイドが処刑対象です' }
-      : { nejire: false, targets: targetsOf(seatsW, 'white'), reason: '白の最大（' + maxW + '票）が最も大きいため、' + list(seatsW) + 'の白サイドが処刑対象です' };
+    return { nejire: false, targets: [...targetsOf(seatsR, 'red'), ...targetsOf(seatsW, 'white')], reason: '赤の最大（' + maxR + '票）と白の最大（' + maxW + '票）がどちらも桃の最大（' + maxA + '票）より大きいため、赤の最大の' + list(seatsR) + 'と白の最大の' + list(seatsW) + 'が処刑対象です' };
   }
   if (maxR > maxA) return { nejire: false, targets: targetsOf(seatsR, 'red'), reason: '赤の最大（' + maxR + '票）が最も大きいため、' + list(seatsR) + 'の赤サイドが処刑対象です' };
   if (maxW > maxA) return { nejire: false, targets: targetsOf(seatsW, 'white'), reason: '白の最大（' + maxW + '票）が最も大きいため、' + list(seatsW) + 'の白サイドが処刑対象です' };
