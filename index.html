@@ -130,6 +130,11 @@ async function loadGame() {
     votesLocked = data[0].phase !== 'day' || !!(vr && vr.confirmed);
     buildVoteInputs();
     applyVoteLock();
+    // 昼フェーズ以外では、集計ボタンと「集計をやり直す」も使えないようにする
+    if (data[0].phase !== 'day') {
+      document.getElementById('btnJudge').disabled = true;
+      document.getElementById('btnRejudge').style.display = 'none';
+    }
     renderBoard();
   } else {
     gameId = null;
@@ -495,8 +500,11 @@ document.getElementById('btnExec').addEventListener('click', async () => {
   }
 });
 
-// 集計のやり直し（処刑確定前のみ想定）：ステッパーを再度有効化し、ボタンの使用済み表示を戻す
-document.getElementById('btnRejudge').addEventListener('click', () => {
+// 集計のやり直し（処刑確定前のみ想定）：チェックボックス付きの確認を入れてから、
+// ステッパーを再度有効化し、ボタンの使用済み表示を戻す
+document.getElementById('btnRejudge').addEventListener('click', async () => {
+  const ok = await showConfirmPopup('集計をやり直しますか？\n判定結果は破棄され、票数を入力し直せる状態に戻ります。', '集計をやり直します');
+  if (!ok) return;
   votesLocked = false;
   setSteppersEnabled(true);
   lastJudge = null;
