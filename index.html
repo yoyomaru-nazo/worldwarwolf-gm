@@ -130,10 +130,15 @@ async function loadGame() {
     votesLocked = data[0].phase !== 'day' || !!(vr && vr.confirmed);
     buildVoteInputs();
     applyVoteLock();
-    // 昼フェーズ以外では、集計ボタンと「集計をやり直す」も使えないようにする
+    // 昼フェーズ以外では、集計ボタンと「集計をやり直す」も使えないようにする。
+    // 昼フェーズでは集計ボタンを有効に戻す（夜の無効化が新しいゲームにも残ってしまう不具合の修正）。
+    // ただし集計済み表示（集計済み ✓）のときはそのまま無効にしておく
     if (data[0].phase !== 'day') {
       document.getElementById('btnJudge').disabled = true;
       document.getElementById('btnRejudge').style.display = 'none';
+    } else {
+      const bj = document.getElementById('btnJudge');
+      if (bj.textContent !== '集計済み ✓') bj.disabled = false;
     }
     renderBoard();
   } else {
@@ -532,6 +537,12 @@ document.getElementById('btnStart').addEventListener('click', async () => {
   if (error) { alert('ゲーム作成エラー: ' + error.message); return; }
   gameId = g.id;
   votesLocked = false;
+  // 集計ボタンの表示・有効状態も初期状態に戻す
+  const bj0 = document.getElementById('btnJudge');
+  bj0.disabled = false; bj0.textContent = '集計して判定する';
+  document.getElementById('btnRejudge').style.display = 'none';
+  document.getElementById('judgeResult').innerHTML = '';
+  document.getElementById('execStep').style.display = 'none';
   for (const k of Object.keys(votesState)) delete votesState[k];
   abstainState = 0; document.getElementById('abstCount').textContent = '0';
   const players = [];
