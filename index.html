@@ -54,7 +54,7 @@
 </style>
 </head>
 <body>
-<h1 class="gm-only">WorldWarWolf GM管理（v0.15 襲撃結果の即時反映）</h1>
+<h1 class="gm-only">WorldWarWolf GM管理（v0.16 検証不具合の修正）</h1>
 <div id="status" class="gm-only">接続中…</div>
 <div class="gm-only">
   <button class="start" id="btnStart">ゲーム開始（初期データ投入）</button>
@@ -484,6 +484,7 @@ function buildExecStepUI() {
 
 // ===== 日ごとの記録タブ：過去の日の投票・処刑・夜の行動を切り替えて確認できる =====
 let historyDay = null;  // 記録タブで表示中の日（nullなら現在の日）
+let lastTabGameDay = null;  // 前回タブを描画したときの現在の日（日が進んだときだけ追随するため）
 const ACTION_LABELS = { divine: '占い', medium: '霊媒', guard: '護衛', attack: '襲撃', substitute: '身代わり', killer_attack: '殺人鬼の襲撃' };
 function roleNameOf(seat, side) {
   if (side === 'red') return RED[seat] || '';
@@ -494,7 +495,10 @@ async function renderDayTabs() {
   if (!gameId) return;
   document.getElementById('historySection').style.display = 'block';
   if (historyDay === null || historyDay > gameDay) historyDay = gameDay;
-  if (historyDay === gameDay - 1) historyDay = gameDay;  // 現在の日を見ていたら、日が進んでも追随する
+  // 日が進んだときに、その時点の現在の日を見ていた場合だけ新しい日に追随する
+  // （過去の日のタブを開いているときに勝手に切り替わらないように）
+  if (lastTabGameDay !== null && gameDay > lastTabGameDay && historyDay === lastTabGameDay) historyDay = gameDay;
+  lastTabGameDay = gameDay;
   const tabs = document.getElementById('dayTabs');
   tabs.innerHTML = '';
   for (let d = 1; d <= gameDay; d++) {
@@ -912,14 +916,19 @@ async function settleKillerAttack() {
   }
 }
 
-function showRoleChangeHandover(seat, side, roleName, otherRow) {
+function showRoleChangeHandover(seat, side, roleName, otherRow, onNotified) {
   const sideName = SIDE_NAME[side];
   nightPanel('hand', '<b>' + sideName + '・' + roleName + '（' + seat + '番）</b>は' + sideName + 'で死亡しています。本人は、もう片方のサイドの役職として継続していることをまだ確認していません。' + seat + '番のプレイヤーに端末を渡して、役職の変化を伝えてください。（この通知は初回のみです）');
   document.getElementById('btnHandOver').onclick = async () => {
     document.body.classList.add('player-mode');
     nightPanel('none', '');
     await showPopup('あなたは' + seat + '番席のプレイヤーですか？正しければ、OKを押してください。', 'はい、私です');
+    // プレイヤーは赤白2つのサイドがあることを知らないため、通知ではサイドや死亡に触れず、
+    // 能力を失ったことと新しい役職だけを伝える（2026-11-29ユーザー確定）
     await showPopup('あなたは能力を失いました。新しい役職は' + otherRow.active_role + 'です。', '確認しました');
+    // 「通知済み」の記録は、本人が実際に通知を確認したこの時点で初めて付ける。
+    // パネル表示時点で付けると、途中でリロードされた場合に通知が飛んでしまう
+    if (onNotified) await onNotified();
     await waitReturnToGM();
     document.body.classList.remove('player-mode');
     nightAdvance();
@@ -943,8 +952,10 @@ async function initNight() {
   nightData = { guards: {}, wolfAttacks: {}, substitutes: {}, killerAttack: null, killerActor: null };
   const { data: acts } = await sb.from('www_night_actions').select('*').eq('game_id', gameId).eq('day', gameDay).order('step_order');
   (acts || []).forEach(a => {
-    if (a.action_type === 'guard') nightData.guards[a.actor_side] = a.target_seat;
-    if (a.action_type === 'attack' && (a.actor_side === 'red' || a.actor_side === 'white')) nightData.wolfAttacks[a.actor_side] = a.target_seat;
+    // 対象なし（null）の記録は「失敗・役職変化を通知」などの通知記録なので、行動の復元には使わない
+    // （通知記録が本物の襲撃・護衛の記録を上書きしてしまう不具合の修正）
+    if (a.action_type === 'guard' && a.target_seat != null) nightData.guards[a.actor_side] = a.target_seat;
+    if (a.action_type === 'attack' && a.target_seat != null && (a.actor_side === 'red' || a.actor_side === 'white')) nightData.wolfAttacks[a.actor_side] = a.target_seat;
     if (a.action_type === 'substitute') nightData.substitutes[a.actor_side] = (a.result === 'する');
     if (a.action_type === 'killer_attack') nightData.killerAttack = a.target_seat;
   });
@@ -1031,11 +1042,11 @@ async function showWolfAttackCheckGM(side, target) {
   if (guard === target) {
     verdict = '→ ' + SIDE_NAME[side] + 'の騎士の護衛が成功しています。この襲撃で' + target + '番は死亡しません。';
   } else if (target === 7) {
-    verdict = '→ 護衛は成功していません。このあと狂信者の身代わり確認を行います。身代わりがなければ7番（桃）は死亡します（夜の解決で反映）。';
+    verdict = '→ 護衛は成功していません。このあと狂信者の身代わり確認を行います。身代わりがなければ7番（桃）は死亡します（身代わり確認のあと、生存状態に反映されます）。';
   } else if (PEACH_SEATS.includes(target)) {
-    verdict = '→ 護衛は成功していません。この襲撃で' + target + '番（桃）は死亡します（夜の解決で反映。復活の対象の場合は朝に復活します）。';
+    verdict = '→ 護衛は成功していません。この襲撃で' + target + '番（桃）は死亡します（生存状態に反映済み。復活の対象の場合は朝に復活します）。';
   } else {
-    verdict = '→ 護衛は成功していません。この襲撃で' + target + '番の' + SIDE_NAME[side] + 'は死亡します（夜の解決で反映。復活の対象の場合は朝に復活します）。';
+    verdict = '→ 護衛は成功していません。この襲撃で' + target + '番の' + SIDE_NAME[side] + 'は死亡します（生存状態に反映済み。復活の対象の場合は朝に復活します）。';
   }
   await showPopup('襲撃の確認（GM用）\n' + SIDE_NAME[side] + 'の襲撃対象：' + target + '番\n' + SIDE_NAME[side] + 'の騎士の護衛先：' + guardText + '\n' + verdict, '確認しました');
 }
@@ -1049,10 +1060,10 @@ async function showKillerAttackCheckGM(target) {
   } else if (PEACH_SEATS.includes(target)) {
     verdict = (gr === target || gw === target)
       ? '→ 騎士の護衛が成功しています。' + target + '番（桃）は生存します。'
-      : '→ 護衛は成功していません。この襲撃で' + target + '番（桃）は死亡します（夜の解決で反映。復活の対象の場合は朝に復活します）。';
+      : '→ 護衛は成功していません。この襲撃で' + target + '番（桃）は死亡します（生存状態に反映済み。復活の対象の場合は朝に復活します）。';
   } else {
     const part = (side, g) => g === target ? SIDE_NAME[side] + 'は護衛が成功して生存' : SIDE_NAME[side] + 'は護衛なしで死亡';
-    verdict = '→ ' + part('red', gr) + '、' + part('white', gw) + 'します（夜の解決で反映）。';
+    verdict = '→ ' + part('red', gr) + '、' + part('white', gw) + 'します（生存状態に反映済み）。';
   }
   await showPopup(head + verdict, '確認しました');
 }
@@ -1117,8 +1128,7 @@ async function showNightStep() {
       // 本人がまだ役職の変化を知らない初回だけ、端末を渡して本人に伝え、確認してもらう
       const chk = await checkRoleChangeNotice(seat, step.side, 'divine');
       if (chk.continues && !chk.notified) {
-        await recordNightAction(seat, step.side, 'divine', null, '失敗・役職変化を通知');
-        showRoleChangeHandover(seat, step.side, '占い師', chk.otherRow);
+        showRoleChangeHandover(seat, step.side, '占い師', chk.otherRow, () => recordNightAction(seat, step.side, 'divine', null, '失敗・役職変化を通知'));
         return;
       }
       await recordNightAction(seat, step.side, 'divine', null, '失敗');
@@ -1142,8 +1152,7 @@ async function showNightStep() {
     if (!row || !row.alive) {
       const chk = await checkRoleChangeNotice(seat, step.side, 'medium');
       if (chk.continues && !chk.notified) {
-        await recordNightAction(seat, step.side, 'medium', null, '失敗・役職変化を通知');
-        showRoleChangeHandover(seat, step.side, '霊媒師', chk.otherRow);
+        showRoleChangeHandover(seat, step.side, '霊媒師', chk.otherRow, () => recordNightAction(seat, step.side, 'medium', null, '失敗・役職変化を通知'));
         return;
       }
       await recordNightAction(seat, step.side, 'medium', null, '失敗');
@@ -1195,8 +1204,7 @@ async function showNightStep() {
     if (!row || !row.alive) {
       const chk = await checkRoleChangeNotice(seat, step.side, 'guard');
       if (chk.continues && !chk.notified) {
-        await recordNightAction(seat, step.side, 'guard', null, '失敗・役職変化を通知');
-        showRoleChangeHandover(seat, step.side, '騎士', chk.otherRow);
+        showRoleChangeHandover(seat, step.side, '騎士', chk.otherRow, () => recordNightAction(seat, step.side, 'guard', null, '失敗・役職変化を通知'));
         return;
       }
       await recordNightAction(seat, step.side, 'guard', null, '失敗');
@@ -1279,8 +1287,7 @@ async function showNightStep() {
     if (!row || !row.alive) {
       const chk = await checkRoleChangeNotice(seat, step.side, 'attack');
       if (chk.continues && !chk.notified) {
-        await recordNightAction(seat, step.side, 'attack', null, '失敗・役職変化を通知');
-        showRoleChangeHandover(seat, step.side, '人狼', chk.otherRow);
+        showRoleChangeHandover(seat, step.side, '人狼', chk.otherRow, () => recordNightAction(seat, step.side, 'attack', null, '失敗・役職変化を通知'));
         return;
       }
     }
@@ -1316,8 +1323,7 @@ async function showNightStep() {
       await settleWolfAttack(step.side);
       const chk = await checkRoleChangeNotice(seat, step.side, 'substitute');
       if (chk.continues && !chk.notified) {
-        await recordNightAction(seat, step.side, 'substitute', null, '失敗・役職変化を通知');
-        showRoleChangeHandover(seat, step.side, '狂信者', chk.otherRow);
+        showRoleChangeHandover(seat, step.side, '狂信者', chk.otherRow, () => recordNightAction(seat, step.side, 'substitute', null, '失敗・役職変化を通知'));
         return;
       }
       nightPanel('next', '<b>' + sideName + '・狂信者</b>：狂信者は死亡しているため、身代わりはできません。' + (chk.continues && chk.notified ? '（役職の変化は本人に通知済みです）' : ''));
@@ -1456,7 +1462,10 @@ async function resolveNight() {
   const deathInfo = new Map();
   const addCand = (seat, side, cause, guarded) => {
     const r = stateOf(seat, side);
-    if (r && r.alive) {
+    // 襲撃死は即時反映済みの場合があるため、「現在の生存」ではなく夜開始時点（before）で判定する
+    const b = before[seat + ':' + side];
+    const wasAlive = b ? b.alive : (r && r.alive);
+    if (r && wasAlive) {
       cand.set(seat + ':' + side, { seat, side });
       deathInfo.set(seat + ':' + side, { cause, guarded: !!guarded });
     }
