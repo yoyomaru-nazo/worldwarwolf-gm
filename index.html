@@ -54,7 +54,7 @@
 </style>
 </head>
 <body>
-<h1 class="gm-only">WorldWarWolf GM管理（v0.29 呼び戻しの確認順序）</h1>
+<h1 class="gm-only">WorldWarWolf GM管理（v0.30 勝敗判定と通知）</h1>
 <div id="status" class="gm-only">接続中…</div>
 <div class="gm-only">
   <button class="start" id="btnStart">ゲーム開始（初期データ投入）</button>
@@ -493,7 +493,7 @@ function buildExecStepUI() {
 // ===== 日ごとの記録タブ：過去の日の投票・処刑・夜の行動を切り替えて確認できる =====
 let historyDay = null;  // 記録タブで表示中の日（nullなら現在の日）
 let lastTabGameDay = null;  // 前回タブを描画したときの現在の日（日が進んだときだけ追随するため）
-const ACTION_LABELS = { divine: '占い', medium: '霊媒', guard: '護衛', attack: '襲撃', substitute: '身代わり', killer_attack: '殺人鬼の襲撃', revive: '復活', heaven: '天界移動' };
+const ACTION_LABELS = { divine: '占い', medium: '霊媒', guard: '護衛', attack: '襲撃', substitute: '身代わり', killer_attack: '殺人鬼の襲撃', revive: '復活', heaven: '天界移動', victory: '勝敗決定' };
 function roleNameOf(seat, side) {
   if (side === 'red') return RED[seat] || '';
   if (side === 'white') return WHITE[seat] || '';
@@ -713,6 +713,7 @@ document.getElementById('btnExec').addEventListener('click', async () => {
   lastJudge = null;
   renderBoard();
   renderDayTabs();
+  await checkVictory();
   // 処刑処理の終了確認（昼フェーズを終了するか）
   document.getElementById('btnToNight').style.display = 'inline-block';
   const goNight2 = await showConfirmPopup('処刑処理を終了します。\n昼フェーズを終了して夜に進みますか？', '昼フェーズを終了します');
@@ -1741,6 +1742,7 @@ async function resolveNight() {
     ? '\n昨晩は' + fullyDeadSeats.map(s => s + '番さん').join('、') + 'が死亡したようです。'
     : '');
   await showPopup(announce(publicText), 'アナウンスしました');
+  await checkVictory();
   // 次の日へ
   await sb.from('www_games').update({ current_day: gameDay + 1, phase: 'day', night_step: 0, night_snapshot: null }).eq('id', gameId);
   nightSnapshot = null;
@@ -1749,6 +1751,39 @@ async function resolveNight() {
   document.getElementById('nightSection').style.display = 'none';
   resetDayUI();
   loadGame();
+}
+
+// 勝敗判定（純粋関数）：席（人）単位で数える。生きている役職に人狼・二尾の人狼が
+// 含まれればその人を人狼陣営として数える。狂人は人狼陣営として数えない（2026-11-30ユーザー確定）。
+// 人狼陣営の勝利条件：それ以外の生存者が人狼陣営の生存者以下。村人陣営：人狼・二尾が全滅。
+// どちらかの条件が満たされたとき、殺人鬼（または模倣犯）が生存していれば殺人鬼陣営の勝利
+function judgeVictoryFromRows(rows) {
+  const WOLF_ROLES = ['人狼', '二尾の人狼'];
+  let wolf = 0, total = 0, killerAlive = false;
+  for (let seat = 1; seat <= 14; seat++) {
+    const aliveRows = rows.filter(x => x.seat === seat && x.alive);
+    if (!aliveRows.length) continue;
+    total++;
+    if (aliveRows.some(x => WOLF_ROLES.includes(x.active_role || x.role))) wolf++;
+    if (aliveRows.some(x => ['殺人鬼', '模倣犯'].includes(x.active_role || x.role))) killerAlive = true;
+  }
+  let baseWinner = null;
+  if (total > 0 && wolf === 0) baseWinner = '村人陣営';
+  else if (wolf > 0 && total - wolf <= wolf) baseWinner = '人狼陣営';
+  if (!baseWinner) return null;
+  return { winner: killerAlive ? '殺人鬼陣営' : baseWinner, wolf, total, killerAlive };
+}
+
+// 勝敗が決まっていたらGMへポップアップで通知する（記録に残して二重通知を防ぐ）
+async function checkVictory() {
+  await fetchStates();
+  const { data: prev } = await sb.from('www_night_actions').select('id')
+    .eq('game_id', gameId).eq('action_type', 'victory').limit(1);
+  if (prev && prev.length) return;
+  const v = judgeVictoryFromRows(sideStates);
+  if (!v) return;
+  await recordNightAction(1, 'red', 'victory', null, v.winner + 'の勝利');
+  await showPopup('勝敗が決まりました。\n' + v.winner + 'の勝利です。\n（生存' + v.total + '人：人狼陣営' + v.wolf + '人／それ以外' + (v.total - v.wolf) + '人' + (v.killerAlive ? '／殺人鬼が生存しています' : '') + '）', '確認しました');
 }
 
 function resetDayUI() {
