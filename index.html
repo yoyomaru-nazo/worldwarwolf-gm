@@ -300,8 +300,9 @@ document.getElementById('btnJudge').addEventListener('click', async () => {
   for (let seat = 1; seat <= 14; seat++) totalCast += votes[seat].r + votes[seat].w;
   let survivors = 0;
   for (let seat = 1; seat <= 14; seat++) {
-    const present = sideOfSeat(seat).some(side => {
-      const st = statesMap[seat + ':' + side];
+    const sides = PEACH_SEATS.includes(seat) ? ['peach'] : ['red', 'white'];
+    const present = sides.some(side => {
+      const st = stateOf(seat, side);
       return st && st.alive;
     });
     if (present) survivors++;
