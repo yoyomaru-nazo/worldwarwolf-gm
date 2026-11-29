@@ -694,9 +694,12 @@ function fillTargetSelect(defaultSeat) {
 }
 
 // プレイヤーに端末を渡す：GM情報（役職一覧・投票結果など）を隠し、対象選択だけを見せる。
+// 最初に「あなたは〇番席のプレイヤーですか？」の本人確認（チェック＋OK）を出す。
 // onDecide(target) が false を返したら選択画面に留まる（護衛の連続チェックなど）
-async function showPlayerSelect(defaultSeat, onDecide) {
+async function showPlayerSelect(actorSeat, defaultSeat, onDecide) {
   document.body.classList.add('player-mode');
+  nightPanel('none', '');
+  await showPopup('あなたは' + actorSeat + '番席のプレイヤーですか？正しければ、OKを押してください。', 'はい、私です');
   nightPanel('target', '<b>対象を選んでください。</b>');
   fillTargetSelect(defaultSeat);
   document.getElementById('btnNightOk').onclick = async () => {
@@ -745,42 +748,71 @@ async function showNightStep() {
         }
       }
     }
+    // 呼び戻しはGM側のポップアップ（チェック＋OK）で確認する
     if (recalls.length) {
-      nightPanel('next', '<b>夜の開始</b>：' + recalls.map(s => s + '番').join('、') + 'は、もう片方のサイドで生存しています。<b>天界から呼び戻してください。</b>');
+      await showPopup(recalls.map(s => s + '番').join('、') + 'は、もう片方のサイドで生存しています。\n天界から呼び戻してください。', '呼び戻しました');
     } else {
-      nightPanel('next', '<b>夜の開始</b>：本日の処刑で天界から呼び戻す人はいません。');
+      await showPopup('本日の処刑で天界から呼び戻す人はいません。', '確認しました');
     }
-    document.getElementById('btnNightNext').onclick = () => nightAdvance();
+    return nightAdvance();
+  }
+
+  if (step.type === 'divine') {
+    const seat = actorSeatOf(step.side, '占い師');
+    const row = stateOf(seat, step.side);
+    if (!row || !row.alive) {
+      await recordNightAction(seat, step.side, 'divine', null, '失敗');
+      await showPopup(seat + '番（占い師）は' + sideName + 'で死亡しているため、占いは失敗です。', '確認しました');
+      return nightAdvance();
+    }
+    nightPanel('hand', '<b>' + sideName + '・占い師（' + seat + '番）</b>の占いです。' + seat + '番のプレイヤーに端末を渡してください。');
+    document.getElementById('btnHandOver').onclick = () => {
+      showPlayerSelect(seat, null, async (target) => {
+        const result = humanOrNot(target, step.side);
+        await recordNightAction(seat, step.side, 'divine', target, result);
+        await showPopup(target + '番は「' + result + '」です。', '確認しました');
+      });
+    };
     return;
   }
 
-  if (step.type === 'divine' || step.type === 'medium') {
-    const role = step.type === 'divine' ? '占い師' : '霊媒師';
-    const seat = actorSeatOf(step.side, role);
+  if (step.type === 'medium') {
+    const seat = actorSeatOf(step.side, '霊媒師');
     const row = stateOf(seat, step.side);
     if (!row || !row.alive) {
-      await recordNightAction(seat, step.side, step.type, null, '失敗');
-      await showPopup(seat + '番（' + role + '）は' + sideName + 'で死亡しているため、' + (step.type === 'divine' ? '占い' : '霊媒') + 'は失敗です。', '確認しました');
+      await recordNightAction(seat, step.side, 'medium', null, '失敗');
+      await showPopup(seat + '番（霊媒師）は' + sideName + 'で死亡しているため、霊媒は失敗です。', '確認しました');
       return nightAdvance();
     }
-    let defaultSeat = null;
-    if (step.type === 'medium') {
-      const { data: vr } = await sb.from('www_vote_results').select('*').eq('game_id', gameId).eq('day', gameDay).maybeSingle();
-      const execSeat = vr ? (vr.substitute_seat ?? vr.execution_seat) : null;
-      if (!execSeat) {
-        await recordNightAction(seat, step.side, 'medium', null, '失敗');
-        await showPopup('本日の処刑者はいないため、霊媒は失敗です。', '確認しました');
-        return nightAdvance();
+    // 霊媒は選択式ではない：直前の投票で「同じサイドで」処刑により実際に死亡した人を自動で読み取る
+    const { data: vr } = await sb.from('www_vote_results').select('*').eq('game_id', gameId).eq('day', gameDay).maybeSingle();
+    let readSeat = null;
+    if (vr && vr.execution_seat) {
+      const diedOn = [];
+      if (vr.substitute_seat) {
+        const fanRow = sideStates.find(x => x.seat === vr.substitute_seat && x.active_role === '狂信者');
+        if (fanRow && !fanRow.alive) diedOn.push({ seat: vr.substitute_seat, side: fanRow.side });
       }
-      defaultSeat = execSeat;
+      const tRow = stateOf(vr.execution_seat, vr.execution_side);
+      if (tRow && !tRow.alive) diedOn.push({ seat: vr.execution_seat, side: vr.execution_side });
+      const mine = diedOn.find(d => d.side === step.side) || diedOn.find(d => d.side === 'peach');
+      if (mine) readSeat = mine.seat;
     }
-    nightPanel('hand', '<b>' + sideName + '・' + role + '（' + seat + '番）</b>の' + (step.type === 'divine' ? '占い' : '霊媒') + 'です。' + seat + '番のプレイヤーに端末を渡してください。');
-    document.getElementById('btnHandOver').onclick = () => {
-      showPlayerSelect(defaultSeat, async (target) => {
-        const result = humanOrNot(target, step.side);
-        await recordNightAction(seat, step.side, step.type, target, result);
-        await showPopup(target + '番は「' + result + '」です。', '確認しました');
-      });
+    nightPanel('hand', '<b>' + sideName + '・霊媒師（' + seat + '番）</b>の霊媒です。' + seat + '番のプレイヤーに端末を渡してください。');
+    document.getElementById('btnHandOver').onclick = async () => {
+      document.body.classList.add('player-mode');
+      nightPanel('none', '');
+      await showPopup('あなたは' + seat + '番席のプレイヤーですか？正しければ、OKを押してください。', 'はい、私です');
+      if (readSeat) {
+        const result = humanOrNot(readSeat, step.side);
+        await recordNightAction(seat, step.side, 'medium', readSeat, result);
+        await showPopup('処刑された' + readSeat + '番さんは、' + result + 'でした。', '確認しました');
+      } else {
+        await recordNightAction(seat, step.side, 'medium', null, '失敗');
+        await showPopup('あなたの行動は失敗しました。', '確認しました');
+      }
+      document.body.classList.remove('player-mode');
+      nightAdvance();
     };
     return;
   }
@@ -795,7 +827,7 @@ async function showNightStep() {
     }
     nightPanel('hand', '<b>' + sideName + '・騎士（' + seat + '番）</b>の護衛です。' + seat + '番のプレイヤーに端末を渡してください。（同じ人を2夜連続では護衛できません）');
     document.getElementById('btnHandOver').onclick = () => {
-      showPlayerSelect(null, async (target) => {
+      showPlayerSelect(seat, null, async (target) => {
         // 2夜連続で同じ人を護衛できない
         const { data: prev } = await sb.from('www_night_actions').select('*')
           .eq('game_id', gameId).eq('day', gameDay - 1).eq('action_type', 'guard').eq('actor_side', step.side).maybeSingle();
@@ -820,7 +852,7 @@ async function showNightStep() {
     }
     nightPanel('hand', '<b>' + sideName + 'の襲撃</b>：二尾の人狼（2番）と人狼が共同で襲撃します。襲撃するプレイヤーに端末を渡してください。');
     document.getElementById('btnHandOver').onclick = () => {
-      showPlayerSelect(null, async (target) => {
+      showPlayerSelect(2, null, async (target) => {
         nightData.wolfAttacks[step.side] = target;
         await recordNightAction(2, step.side, 'attack', target, '襲撃');
         await showPopup('決定しました。GMに端末を戻してください。', '確認しました');
@@ -844,7 +876,7 @@ async function showNightStep() {
     }
     nightPanel('hand', '<b>' + sideName + '・人狼（' + seat + '番）</b>の襲撃です。' + seat + '番のプレイヤーに端末を渡してください。');
     document.getElementById('btnHandOver').onclick = () => {
-      showPlayerSelect(null, async (target) => {
+      showPlayerSelect(seat, null, async (target) => {
         nightData.wolfAttacks[step.side] = target;
         await recordNightAction(seat, step.side, 'attack', target, '襲撃');
         await showPopup('決定しました。GMに端末を戻してください。', '確認しました');
@@ -946,7 +978,7 @@ async function showNightStep() {
     const label = actor.seat === 7 ? '殺人鬼（7番）' : '模倣犯（' + actor.seat + '番）';
     nightPanel('hand', '<b>' + label + '</b>の襲撃です。襲撃するプレイヤーに端末を渡してください。（人狼・二尾の人狼は殺せません。護衛された側は助かります）');
     document.getElementById('btnHandOver').onclick = () => {
-      showPlayerSelect(null, async (target) => {
+      showPlayerSelect(actor.seat, null, async (target) => {
         nightData.killerAttack = target;
         await recordNightAction(actor.seat, actor.side, 'killer_attack', target, '襲撃');
         await showPopup('決定しました。GMに端末を戻してください。', '確認しました');
