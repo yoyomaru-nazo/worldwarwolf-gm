@@ -54,7 +54,7 @@
 </style>
 </head>
 <body>
-<h1 class="gm-only">WorldWarWolf GM管理（v0.21 朝アナウンスの口調）</h1>
+<h1 class="gm-only">WorldWarWolf GM管理（v0.22 候補と襲撃文言の修正）</h1>
 <div id="status" class="gm-only">接続中…</div>
 <div class="gm-only">
   <button class="start" id="btnStart">ゲーム開始（初期データ投入）</button>
@@ -988,11 +988,29 @@ function nightPanel(mode, infoHtml) {
   document.getElementById('nightHandWrap').style.display = mode === 'hand' ? 'block' : 'none';
 }
 
+// 天界にいる席：桃は死亡した時点で天界へ行くので候補から外す。桃以外の席は、
+// 夜開始時点で両サイドとも死亡している場合（＝前の朝までに天界へ移動済み）だけ外す。
+// 夜の途中で両サイド死亡した席は、朝の解決で天界へ移動するまでは席に残っているので候補に残す
+function heavenSeatSet() {
+  const set = new Set();
+  for (let seat = 1; seat <= 14; seat++) {
+    if (PEACH_SEATS.includes(seat)) {
+      const r = stateOf(seat, 'peach');
+      if (r && !r.alive) set.add(seat);
+    } else if (!snapshotAlive(seat, 'red') && !snapshotAlive(seat, 'white')) {
+      set.add(seat);
+    }
+  }
+  return set;
+}
+
 function fillTargetSelect(defaultSeat, excludeSeats) {
   // プレイヤーが見る選択肢なので、席番号だけを表示する（桃などのGM情報は出さない）
   const sel = document.getElementById('nightTarget');
   sel.innerHTML = '';
+  const heaven = heavenSeatSet();
   for (let seat = 1; seat <= 14; seat++) {
+    if (heaven.has(seat)) continue;  // 天界にいる人は対象に選べない
     if (excludeSeats && excludeSeats.includes(seat)) continue;  // 選べない対象は候補に出さない
     const opt = document.createElement('option');
     opt.value = seat;
@@ -1303,7 +1321,13 @@ async function showNightStep() {
       }
     }
     if (nightData.wolfAttacks[step.side] != null) {
-      nightPanel('next', '<b>' + sideName + '・人狼（' + seat + '番）</b>：襲撃対象は二尾の人狼と共同の' + nightData.wolfAttacks[step.side] + '番です。' + (row && row.alive ? '' : '（人狼は死亡していますが、二尾の襲撃は行われます）'));
+      // 二尾の人狼が死亡している場合は共同襲撃ではないので、文言を分ける
+      const nibiRowW = stateOf(2, 'peach');
+      const nibiAliveW = !!(nibiRowW && nibiRowW.alive);
+      const atkTxt = !nibiAliveW
+        ? '<b>' + sideName + '・人狼（' + seat + '番）</b>：襲撃対象は' + nightData.wolfAttacks[step.side] + '番です。（二尾の人狼は死亡しているため、普通の人狼のみの襲撃です）'
+        : '<b>' + sideName + '・人狼（' + seat + '番）</b>：襲撃対象は二尾の人狼と共同の' + nightData.wolfAttacks[step.side] + '番です。' + (row && row.alive ? '' : '（人狼は死亡していますが、二尾の襲撃は行われます）');
+      nightPanel('next', atkTxt);
       document.getElementById('btnNightNext').onclick = () => nightAdvance();
       return;
     }
