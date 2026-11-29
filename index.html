@@ -62,6 +62,11 @@
     <thead><tr><th>席</th><th>赤いバラ</th><th>白いバラ</th></tr></thead>
     <tbody id="voteBody"></tbody>
   </table>
+  <div style="margin:14px 0">
+    投票放棄（全体）：
+    <span class="stepper"><button id="abstMinus">−</button><span class="count" id="abstCount">0</span><button id="abstPlus">＋</button></span> 人
+    <div class="small">放棄は得票数には関係しません。票数チェック（得票＋放棄＝席に残っている人数）にだけ使います。</div>
+  </div>
   <button class="judge" id="btnJudge">集計して判定する</button>
   <button id="btnRejudge" style="display:none">集計をやり直す（入力を直す）</button>
   <button id="btnToNight" style="display:none">夜へ進む（昼フェーズ終了）</button>
@@ -173,6 +178,14 @@ function buildVoteInputs() {
   }
 }
 
+let abstainState = 0;  // 投票放棄の人数（全体カウント）
+function changeAbstain(delta) {
+  abstainState = Math.min(14, Math.max(0, abstainState + delta));
+  document.getElementById('abstCount').textContent = abstainState;
+}
+document.getElementById('abstMinus').addEventListener('click', () => changeAbstain(-1));
+document.getElementById('abstPlus').addEventListener('click', () => changeAbstain(1));
+
 function changeVote(seat, color, delta) {
   votesState[seat][color] = Math.max(0, votesState[seat][color] + delta);
   document.getElementById('vc' + color + seat).textContent = votesState[seat][color];
@@ -282,6 +295,24 @@ document.getElementById('btnJudge').addEventListener('click', async () => {
   for (let seat = 1; seat <= 14; seat++) {
     votes[seat] = { r: votesState[seat].r, w: votesState[seat].w };
   }
+  // 票数チェック：得票の合計＋放棄数 ＝ 席に残っている人数（どちらかのサイドで生存）でなければならない
+  let totalCast = abstainState;
+  for (let seat = 1; seat <= 14; seat++) totalCast += votes[seat].r + votes[seat].w;
+  let survivors = 0;
+  for (let seat = 1; seat <= 14; seat++) {
+    const present = sideOfSeat(seat).some(side => {
+      const st = statesMap[seat + ':' + side];
+      return st && st.alive;
+    });
+    if (present) survivors++;
+  }
+  if (totalCast !== survivors) {
+    await showPopup('票数が合いません。\n投げられた票＋放棄：' + totalCast + '票\n席に残っている人：' + survivors + '人\n入力を確認してください', '確認しました');
+    // 判定には進まず、入力を直せる状態に戻す
+    setSteppersEnabled(true);
+    document.getElementById('btnRejudge').style.display = 'none';
+    return;
+  }
   // 投票記録を保存
   const rows = Object.entries(votes).map(([seat, v]) => ({ game_id: gameId, day: gameDay, seat: +seat, red_roses: v.r, white_roses: v.w }));
   await sb.from('www_votes').upsert(rows);
@@ -291,8 +322,8 @@ document.getElementById('btnJudge').addEventListener('click', async () => {
   let maxA = 0, maxR = 0, maxW = 0;
   for (let seat = 1; seat <= 14; seat++) {
     const v = votes[seat];
-    if (PEACH_SEATS.includes(seat)) maxA = Math.max(maxA, v.red + v.white);
-    else { maxR = Math.max(maxR, v.red); maxW = Math.max(maxW, v.white); }
+    if (PEACH_SEATS.includes(seat)) maxA = Math.max(maxA, v.r + v.w);
+    else { maxR = Math.max(maxR, v.r); maxW = Math.max(maxW, v.w); }
   }
   const judgeLine = lastJudge.targets.length === 0
     ? '本日の処刑はありません'
@@ -308,7 +339,7 @@ document.getElementById('btnJudge').addEventListener('click', async () => {
       ? '判定：<b>ねじれ発生・処刑なし</b>'
       : '判定：<b>処刑なし</b>';
     execDiv.style.display = 'none';
-    await sb.from('www_vote_results').upsert({ game_id: gameId, day: gameDay, nejire: lastJudge.nejire, execution_seat: null, execution_side: null, confirmed: true });
+    await sb.from('www_vote_results').upsert({ game_id: gameId, day: gameDay, nejire: lastJudge.nejire, execution_seat: null, execution_side: null, confirmed: true, abstentions: abstainState });
     if (lastJudge.nejire) {
       await showPopup('投票の結果、ねじれが発生しました。\n本日の処刑はおこなわれません', 'アナウンスしました');
     }
@@ -373,7 +404,7 @@ document.getElementById('btnExec').addEventListener('click', async () => {
   await sb.from('www_vote_results').upsert({
     game_id: gameId, day: gameDay, nejire: lastJudge.nejire,
     execution_seat: main.seat, execution_side: main.side,
-    substitute_seat: substituteSeat, confirmed: true
+    substitute_seat: substituteSeat, confirmed: true, abstentions: abstainState
   });
   document.getElementById('execStep').style.display = 'none';
   // 処刑結果のポップアップ
@@ -421,6 +452,7 @@ document.getElementById('btnStart').addEventListener('click', async () => {
   if (error) { alert('ゲーム作成エラー: ' + error.message); return; }
   gameId = g.id;
   for (const k of Object.keys(votesState)) delete votesState[k];
+  abstainState = 0; document.getElementById('abstCount').textContent = '0';
   const players = [];
   for (let seat = 1; seat <= 14; seat++) players.push({ game_id: gameId, seat });
   await sb.from('www_players').insert(players);
