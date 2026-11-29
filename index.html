@@ -39,23 +39,25 @@
   #popupOk:disabled { background: #555; color: #999; cursor: not-allowed; }
   #popupCancel { font-size: 17px; padding: 10px 20px; background: #444; color: #eee; display: none; }
   .stepper button:disabled { background: #222; color: #666; cursor: not-allowed; }
+  /* プレイヤーモード：端末をプレイヤーに渡している間、GM情報（役職一覧・投票結果など）を隠す */
+  body.player-mode .gm-only { display: none !important; }
 </style>
 </head>
 <body>
-<h1>WorldWarWolf GM管理（v0.4 夜処理）</h1>
-<div id="status">接続中…</div>
-<div>
+<h1 class="gm-only">WorldWarWolf GM管理（v0.4 夜処理）</h1>
+<div id="status" class="gm-only">接続中…</div>
+<div class="gm-only">
   <button class="start" id="btnStart">ゲーム開始（初期データ投入）</button>
   <button class="reset" id="btnReset">リセット（全データ削除）</button>
 </div>
-<table>
+<table class="gm-only">
   <thead>
     <tr><th>席</th><th>赤サイド</th><th>白サイド</th><th>桃</th><th>席に残っているか</th></tr>
   </thead>
   <tbody id="board"></tbody>
 </table>
 
-<div id="voteSection" style="display:none">
+<div id="voteSection" class="gm-only" style="display:none">
   <h2>投票（<span id="voteDay"></span>日目）</h2>
   <p>各席が受け取ったバラの数を入力してください。桃の4席（2・5・7・14）は二色合計で判定します。</p>
   <table>
@@ -64,7 +66,7 @@
   </table>
   <div style="margin:14px 0">
     投票放棄（全体）：
-    <span class="stepper"><button id="abstMinus">−</button><span class="count" id="abstCount">0</span><button id="abstPlus">＋</button></span> 人
+    <span class="stepper"><button id="abstMinus">−</button><span class="count" id="abstCount">0</span><button id="abstPlus">＋</button></span>
     <div class="small">放棄は得票数には関係しません。票数チェック（得票＋放棄＝席に残っている人数）にだけ使います。</div>
   </div>
   <button class="judge" id="btnJudge">集計して判定する</button>
@@ -102,6 +104,9 @@
   </div>
   <div id="nightNextWrap" style="display:none">
     <button class="judge" id="btnNightNext">次へ進む</button>
+  </div>
+  <div id="nightHandWrap" style="display:none">
+    <button class="judge" id="btnHandOver">選択画面を表示する（プレイヤーに渡す）</button>
   </div>
 </div>
 
@@ -672,18 +677,35 @@ function nightPanel(mode, infoHtml) {
   document.getElementById('nightTargetWrap').style.display = mode === 'target' ? 'block' : 'none';
   document.getElementById('nightSubWrap').style.display = mode === 'sub' ? 'block' : 'none';
   document.getElementById('nightNextWrap').style.display = mode === 'next' ? 'block' : 'none';
+  document.getElementById('nightHandWrap').style.display = mode === 'hand' ? 'block' : 'none';
 }
 
 function fillTargetSelect(defaultSeat) {
+  // プレイヤーが見る選択肢なので、席番号だけを表示する（桃などのGM情報は出さない）
   const sel = document.getElementById('nightTarget');
   sel.innerHTML = '';
   for (let seat = 1; seat <= 14; seat++) {
     const opt = document.createElement('option');
     opt.value = seat;
-    opt.textContent = seat + '番' + (PEACH_SEATS.includes(seat) ? '（桃）' : '');
+    opt.textContent = seat + '番';
     sel.appendChild(opt);
   }
   if (defaultSeat) sel.value = defaultSeat;
+}
+
+// プレイヤーに端末を渡す：GM情報（役職一覧・投票結果など）を隠し、対象選択だけを見せる。
+// onDecide(target) が false を返したら選択画面に留まる（護衛の連続チェックなど）
+async function showPlayerSelect(defaultSeat, onDecide) {
+  document.body.classList.add('player-mode');
+  nightPanel('target', '<b>対象を選んでください。</b>');
+  fillTargetSelect(defaultSeat);
+  document.getElementById('btnNightOk').onclick = async () => {
+    const target = +document.getElementById('nightTarget').value;
+    const ok = await onDecide(target);
+    if (ok === false) return;
+    document.body.classList.remove('player-mode');
+    nightAdvance();
+  };
 }
 
 function humanOrNot(seat, side) {
@@ -752,14 +774,13 @@ async function showNightStep() {
       }
       defaultSeat = execSeat;
     }
-    nightPanel('target', '<b>' + sideName + '・' + role + '（' + seat + '番）</b>の' + (step.type === 'divine' ? '占い' : '霊媒') + 'です。対象を選んでください。');
-    fillTargetSelect(defaultSeat);
-    document.getElementById('btnNightOk').onclick = async () => {
-      const target = +document.getElementById('nightTarget').value;
-      const result = humanOrNot(target, step.side);
-      await recordNightAction(seat, step.side, step.type, target, result);
-      await showPopup(target + '番は' + sideName + 'では「' + result + '」です。', '確認しました');
-      nightAdvance();
+    nightPanel('hand', '<b>' + sideName + '・' + role + '（' + seat + '番）</b>の' + (step.type === 'divine' ? '占い' : '霊媒') + 'です。' + seat + '番のプレイヤーに端末を渡してください。');
+    document.getElementById('btnHandOver').onclick = () => {
+      showPlayerSelect(defaultSeat, async (target) => {
+        const result = humanOrNot(target, step.side);
+        await recordNightAction(seat, step.side, step.type, target, result);
+        await showPopup(target + '番は「' + result + '」です。', '確認しました');
+      });
     };
     return;
   }
@@ -772,21 +793,20 @@ async function showNightStep() {
       await showPopup(seat + '番（騎士）は' + sideName + 'で死亡しているため、護衛は失敗です。', '確認しました');
       return nightAdvance();
     }
-    nightPanel('target', '<b>' + sideName + '・騎士（' + seat + '番）</b>の護衛です。護衛する対象を選んでください。（同じ人を2夜連続では護衛できません）');
-    fillTargetSelect(null);
-    document.getElementById('btnNightOk').onclick = async () => {
-      const target = +document.getElementById('nightTarget').value;
-      // 2夜連続で同じ人を護衛できない
-      const { data: prev } = await sb.from('www_night_actions').select('*')
-        .eq('game_id', gameId).eq('day', gameDay - 1).eq('action_type', 'guard').eq('actor_side', step.side).maybeSingle();
-      if (prev && prev.target_seat === target) {
-        await showPopup('昨晩と同じ人は護衛できません。別の人を選んでください。', '確認しました');
-        return;
-      }
-      nightData.guards[step.side] = target;
-      await recordNightAction(seat, step.side, 'guard', target, '護衛');
-      await showPopup(target + '番を' + sideName + 'で護衛します。', '確認しました');
-      nightAdvance();
+    nightPanel('hand', '<b>' + sideName + '・騎士（' + seat + '番）</b>の護衛です。' + seat + '番のプレイヤーに端末を渡してください。（同じ人を2夜連続では護衛できません）');
+    document.getElementById('btnHandOver').onclick = () => {
+      showPlayerSelect(null, async (target) => {
+        // 2夜連続で同じ人を護衛できない
+        const { data: prev } = await sb.from('www_night_actions').select('*')
+          .eq('game_id', gameId).eq('day', gameDay - 1).eq('action_type', 'guard').eq('actor_side', step.side).maybeSingle();
+        if (prev && prev.target_seat === target) {
+          await showPopup('昨晩と同じ人は護衛できません。別の人を選んでください。', '確認しました');
+          return false;
+        }
+        nightData.guards[step.side] = target;
+        await recordNightAction(seat, step.side, 'guard', target, '護衛');
+        await showPopup('決定しました。GMに端末を戻してください。', '確認しました');
+      });
     };
     return;
   }
@@ -798,14 +818,13 @@ async function showNightStep() {
       document.getElementById('btnNightNext').onclick = () => nightAdvance();
       return;
     }
-    nightPanel('target', '<b>' + sideName + 'の襲撃</b>：二尾の人狼（2番）と人狼が共同で襲撃します。襲撃対象を選んでください。');
-    fillTargetSelect(null);
-    document.getElementById('btnNightOk').onclick = async () => {
-      const target = +document.getElementById('nightTarget').value;
-      nightData.wolfAttacks[step.side] = target;
-      await recordNightAction(2, step.side, 'attack', target, '襲撃');
-      await showPopup(sideName + 'の襲撃対象は' + target + '番です。', '確認しました');
-      nightAdvance();
+    nightPanel('hand', '<b>' + sideName + 'の襲撃</b>：二尾の人狼（2番）と人狼が共同で襲撃します。襲撃するプレイヤーに端末を渡してください。');
+    document.getElementById('btnHandOver').onclick = () => {
+      showPlayerSelect(null, async (target) => {
+        nightData.wolfAttacks[step.side] = target;
+        await recordNightAction(2, step.side, 'attack', target, '襲撃');
+        await showPopup('決定しました。GMに端末を戻してください。', '確認しました');
+      });
     };
     return;
   }
@@ -823,14 +842,13 @@ async function showNightStep() {
       document.getElementById('btnNightNext').onclick = () => nightAdvance();
       return;
     }
-    nightPanel('target', '<b>' + sideName + '・人狼（' + seat + '番）</b>の襲撃です。襲撃対象を選んでください。');
-    fillTargetSelect(null);
-    document.getElementById('btnNightOk').onclick = async () => {
-      const target = +document.getElementById('nightTarget').value;
-      nightData.wolfAttacks[step.side] = target;
-      await recordNightAction(seat, step.side, 'attack', target, '襲撃');
-      await showPopup(sideName + 'の襲撃対象は' + target + '番です。', '確認しました');
-      nightAdvance();
+    nightPanel('hand', '<b>' + sideName + '・人狼（' + seat + '番）</b>の襲撃です。' + seat + '番のプレイヤーに端末を渡してください。');
+    document.getElementById('btnHandOver').onclick = () => {
+      showPlayerSelect(null, async (target) => {
+        nightData.wolfAttacks[step.side] = target;
+        await recordNightAction(seat, step.side, 'attack', target, '襲撃');
+        await showPopup('決定しました。GMに端末を戻してください。', '確認しました');
+      });
     };
     return;
   }
@@ -926,14 +944,13 @@ async function showNightStep() {
       return;
     }
     const label = actor.seat === 7 ? '殺人鬼（7番）' : '模倣犯（' + actor.seat + '番）';
-    nightPanel('target', '<b>' + label + '</b>の襲撃です。襲撃対象を選んでください。（人狼・二尾の人狼は殺せません。護衛された側は助かります）');
-    fillTargetSelect(null);
-    document.getElementById('btnNightOk').onclick = async () => {
-      const target = +document.getElementById('nightTarget').value;
-      nightData.killerAttack = target;
-      await recordNightAction(actor.seat, actor.side, 'killer_attack', target, '襲撃');
-      await showPopup('襲撃対象は' + target + '番です。', '確認しました');
-      nightAdvance();
+    nightPanel('hand', '<b>' + label + '</b>の襲撃です。襲撃するプレイヤーに端末を渡してください。（人狼・二尾の人狼は殺せません。護衛された側は助かります）');
+    document.getElementById('btnHandOver').onclick = () => {
+      showPlayerSelect(null, async (target) => {
+        nightData.killerAttack = target;
+        await recordNightAction(actor.seat, actor.side, 'killer_attack', target, '襲撃');
+        await showPopup('決定しました。GMに端末を戻してください。', '確認しました');
+      });
     };
     return;
   }
