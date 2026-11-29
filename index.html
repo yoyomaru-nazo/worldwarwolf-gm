@@ -54,7 +54,7 @@
 </style>
 </head>
 <body>
-<h1 class="gm-only">WorldWarWolf GM管理（v0.26 呼び戻し時の役職変化通知）</h1>
+<h1 class="gm-only">WorldWarWolf GM管理（v0.27 呼び戻しを1人ずつ処理）</h1>
 <div id="status" class="gm-only">接続中…</div>
 <div class="gm-only">
   <button class="start" id="btnStart">ゲーム開始（初期データ投入）</button>
@@ -1159,36 +1159,40 @@ async function showNightStep() {
         }
       }
     }
-    // 呼び戻しはGM側のポップアップ（チェック＋OK）で確認する
-    if (recalls.length) {
-      await showPopup(recalls.map(s => s + '番').join('、') + 'は、もう片方のサイドで生存しています。\n天界から呼び戻してください。', '呼び戻しました');
-    } else {
+    // 呼び戻しは1人ずつ処理する（2026-11-29ユーザー要望）：
+    // 天界の一人に端末を見せて元の席に戻るよう指示 → 戻ったらOK → 端末で役職の変化を確認 → 端末をGMに返す
+    if (!recallDetails.length) {
       await showPopup('本日の処刑で天界から呼び戻す人はいません。', '確認しました');
+      return nightAdvance();
     }
-    // 呼び戻された人のうち、死亡したサイドの役職の変化をまだ知らない人には、
-    // 夜の最初のこのタイミングで本人に伝える（2026-11-29ユーザー要望）。
-    // 例：身代わりで死亡した狂信者（もう片方は信仰者）、処刑された人狼（もう片方は狂人）。
-    // ここで通知しておけば、あとの各役職ステップでの初回通知は済みとして扱われる
     const roleAction = { '占い師': 'divine', '霊媒師': 'medium', '騎士': 'guard', '狂信者': 'substitute', '人狼': 'attack' };
-    const noticeQueue = [];
-    for (const d of recallDetails) {
-      const deadRow = stateOf(d.seat, d.deadSide);
-      if (!deadRow) continue;
-      const actionType = roleAction[deadRow.role];
-      if (!actionType) continue;
-      const chk = await checkRoleChangeNotice(d.seat, d.deadSide, actionType);
-      if (chk.continues && !chk.notified) {
-        noticeQueue.push({ seat: d.seat, side: d.deadSide, roleName: deadRow.role, otherRow: chk.otherRow, actionType });
+    const runRecall = async (idx) => {
+      const d = recallDetails[idx];
+      const seat = d.seat;
+      // この人に役職変化の通知が必要かどうか（死亡したサイドの役職に夜の能力があり、まだ知らない場合）
+      let notice = null;
+      const deadRow = stateOf(seat, d.deadSide);
+      const actionType = deadRow ? roleAction[deadRow.role] : null;
+      if (actionType) {
+        const chk = await checkRoleChangeNotice(seat, d.deadSide, actionType);
+        if (chk.continues && !chk.notified) notice = { otherRow: chk.otherRow, actionType };
       }
-    }
-    if (!noticeQueue.length) return nightAdvance();
-    const runNotice = (idx) => {
-      const n = noticeQueue[idx];
-      showRoleChangeHandover(n.seat, n.side, n.roleName, n.otherRow,
-        async () => { await recordNightAction(n.seat, n.side, n.actionType, null, '失敗・役職変化を通知'); },
-        () => { if (idx + 1 < noticeQueue.length) runNotice(idx + 1); else nightAdvance(); });
+      nightPanel('hand', '<b>呼び戻し（' + (idx + 1) + '／' + recallDetails.length + '人目）</b>：' + seat + '番は、もう片方のサイドで生存しています。天界にいる' + seat + '番のプレイヤーに端末を見せて、元の席に戻るよう指示してください。');
+      document.getElementById('btnHandOver').onclick = async () => {
+        document.body.classList.add('player-mode');
+        nightPanel('none', '');
+        await showPopup('元の席に戻ってください。\n戻ったらOKを押してください。', '戻りました');
+        if (notice) {
+          await showPopup('あなたは' + seat + '番席のプレイヤーですか？正しければ、OKを押してください。', 'はい、私です');
+          await showPopup('あなたは能力を失いました。新しい役職は' + notice.otherRow.active_role + 'です。', '確認しました');
+          await recordNightAction(seat, d.deadSide, notice.actionType, null, '失敗・役職変化を通知');
+        }
+        await waitReturnToGM();
+        document.body.classList.remove('player-mode');
+        if (idx + 1 < recallDetails.length) runRecall(idx + 1); else nightAdvance();
+      };
     };
-    runNotice(0);
+    runRecall(0);
     return;
   }
 
