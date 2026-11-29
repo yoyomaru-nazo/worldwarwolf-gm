@@ -54,7 +54,7 @@
 </style>
 </head>
 <body>
-<h1 class="gm-only">WorldWarWolf GM管理（v0.24 朝のサマリー廃止）</h1>
+<h1 class="gm-only">WorldWarWolf GM管理（v0.25 身代わり対象の修正）</h1>
 <div id="status" class="gm-only">接続中…</div>
 <div class="gm-only">
   <button class="start" id="btnStart">ゲーム開始（初期データ投入）</button>
@@ -464,25 +464,23 @@ function buildExecStepUI() {
     const row = stateOf(seat, side);
     if (row && row.alive) {
       const opt = document.createElement('option');
-      opt.value = seat;
+      opt.value = seat + ':' + side;
       opt.textContent = seat + '番（' + (side === 'red' ? '赤' : '白') + 'の狂信者）';
       sel.appendChild(opt);
     }
   });
-  // カバー先候補：生存している村人（赤1・4・11、白3・12）
+  // カバー先候補：身代わりになれるのは処刑対象になっている人だけ（2026-11-29ユーザー確定）。
+  // 処刑対象が1人だけなら選ぶ必要はないので、カバー先の選択欄自体を出さない
   const coverSel = document.getElementById('subCoverSelect');
   coverSel.innerHTML = '';
-  [[1, 'red'], [4, 'red'], [11, 'red'], [3, 'white'], [12, 'white']].forEach(([seat, side]) => {
-    const row = stateOf(seat, side);
-    if (row && row.alive) {
-      const opt = document.createElement('option');
-      opt.value = seat + ':' + side;
-      opt.textContent = seat + '番（' + (side === 'red' ? '赤' : '白') + 'の村人）';
-      coverSel.appendChild(opt);
-    }
+  lastJudge.targets.forEach(t => {
+    const opt = document.createElement('option');
+    opt.value = t.seat + ':' + t.side;
+    opt.textContent = t.seat + '番（' + names[t.side] + '）';
+    coverSel.appendChild(opt);
   });
   const coverWrap = document.getElementById('subCoverWrap');
-  const updateCoverWrap = () => { coverWrap.style.display = sel.value ? 'block' : 'none'; };
+  const updateCoverWrap = () => { coverWrap.style.display = (sel.value && lastJudge.targets.length > 1) ? 'block' : 'none'; };
   sel.onchange = updateCoverWrap;
   updateCoverWrap();
   execDiv.style.display = 'block';
@@ -666,7 +664,7 @@ document.getElementById('btnExec').addEventListener('click', async () => {
     const [seat, side] = subVal.split(':');
     substituteSeat = +seat;
     const coveredTarget = lastJudge.targets.length > 1
-      ? lastJudge.targets.find(t => t.seat === +document.getElementById('subCoverSelect').value)
+      ? (lastJudge.targets.find(t => (t.seat + ':' + t.side) === document.getElementById('subCoverSelect').value) || lastJudge.targets[0])
       : lastJudge.targets[0];
     // 身代わりは同じ色の対象にだけ成立する（桃の対象には赤白どちらの狂信者でも成立）。
     // 色違いの宣言は受け付けるが不成立：狂信者は死なず、処刑はそのまま実行される
