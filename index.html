@@ -615,6 +615,7 @@ function actorSeatOf(side, role) {
 
 function buildNightSteps() {
   nightSteps = [];
+  nightSteps.push({ type: 'recall' });  // 最初に、その日の処刑で片サイドだけ死亡した人を天界から呼び戻す
   for (const side of ['red', 'white']) {
     nightSteps.push({ type: 'divine', side });
     nightSteps.push({ type: 'medium', side });
@@ -698,6 +699,38 @@ async function showNightStep() {
   const info = document.getElementById('nightStepInfo');
   if (!step) { nightPanel('none', '夜の処理は完了しています。'); return; }
   const sideName = step.side ? SIDE_NAME[step.side] : '';
+
+  if (step.type === 'recall') {
+    // その日の投票で処刑された人（身代わりで死亡した狂信者を含む）のうち、
+    // もう片方のサイドで生存している人を、天界から呼び戻す
+    const { data: vr } = await sb.from('www_vote_results').select('*').eq('game_id', gameId).eq('day', gameDay).maybeSingle();
+    const recalls = [];
+    if (vr && vr.execution_seat) {
+      // 処刑対象：処刑されたサイドで死亡し、もう片方で生きていれば呼び戻す（身代わりで助かった場合は死亡していないので対象外）
+      const t = stateOf(vr.execution_seat, vr.execution_side);
+      if (t && !t.alive && !PEACH_SEATS.includes(vr.execution_seat)) {
+        const other = vr.execution_side === 'red' ? 'white' : 'red';
+        const o = stateOf(vr.execution_seat, other);
+        if (o && o.alive) recalls.push(vr.execution_seat);
+      }
+      // 身代わりの狂信者：身代わりしたサイドで死亡し、もう片方で生きていれば呼び戻す
+      if (vr.substitute_seat) {
+        const fanRow = sideStates.find(x => x.seat === vr.substitute_seat && x.active_role === '狂信者');
+        if (fanRow && !fanRow.alive) {
+          const other = fanRow.side === 'red' ? 'white' : 'red';
+          const o = stateOf(vr.substitute_seat, other);
+          if (o && o.alive && !recalls.includes(vr.substitute_seat)) recalls.push(vr.substitute_seat);
+        }
+      }
+    }
+    if (recalls.length) {
+      nightPanel('next', '<b>夜の開始</b>：' + recalls.map(s => s + '番').join('、') + 'は、もう片方のサイドで生存しています。<b>天界から呼び戻してください。</b>');
+    } else {
+      nightPanel('next', '<b>夜の開始</b>：本日の処刑で天界から呼び戻す人はいません。');
+    }
+    document.getElementById('btnNightNext').onclick = () => nightAdvance();
+    return;
+  }
 
   if (step.type === 'divine' || step.type === 'medium') {
     const role = step.type === 'divine' ? '占い師' : '霊媒師';
