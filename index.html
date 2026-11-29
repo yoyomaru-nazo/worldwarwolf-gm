@@ -47,7 +47,7 @@
 </style>
 </head>
 <body>
-<h1 class="gm-only">WorldWarWolf GM管理（v0.6 襲撃結果確認）</h1>
+<h1 class="gm-only">WorldWarWolf GM管理（v0.6.1 襲撃結果確認）</h1>
 <div id="status" class="gm-only">接続中…</div>
 <div class="gm-only">
   <button class="start" id="btnStart">ゲーム開始（初期データ投入）</button>
@@ -756,6 +756,7 @@ function humanOrNot(seat, side) {
 }
 
 async function showNightStep() {
+  document.getElementById('btnNightNext').disabled = false;  // 解決で無効化したボタンが次の夜に残らないように戻す
   await fetchStates();
   const step = nightSteps[nightStepIdx];
   const info = document.getElementById('nightStepInfo');
@@ -1064,9 +1065,15 @@ async function showNightStep() {
 
   if (step.type === 'resolve') {
     nightPanel('next', '<b>夜の終わり</b>：すべての夜の処理が終わりました。結果を反映して朝を迎えます。');
-    document.getElementById('btnNightNext').textContent = '朝を迎える（結果を反映）';
-    document.getElementById('btnNightNext').onclick = async () => {
-      document.getElementById('btnNightNext').textContent = '次へ進む';
+    const btnResolve = document.getElementById('btnNightNext');
+    btnResolve.textContent = '朝を迎える（結果を反映）';
+    btnResolve.disabled = false;
+    btnResolve.onclick = async () => {
+      // 二重実行防止：ボタンを無効化してから1回だけ解決する（連打で解決が2回走ると、
+      // 2回目は死亡反映済みの状態で計算され、天界ポップアップや朝サマリーが壊れる）
+      if (btnResolve.disabled) return;
+      btnResolve.disabled = true;
+      btnResolve.textContent = '結果を反映中…';
       await resolveNight();
     };
     return;
@@ -1074,7 +1081,10 @@ async function showNightStep() {
 }
 
 // 夜の解決：護衛との照合、殺人鬼の両サイド死亡、身代わり、復活（仮死）、地縛霊判定を行い、朝のサマリーを出す
+let resolvingNight = false;  // 解決の二重実行防止（入り口でも弾く）
 async function resolveNight() {
+  if (resolvingNight) return;
+  resolvingNight = true;
   await fetchStates();
   const before = {};
   sideStates.forEach(r => { before[r.seat + ':' + r.side] = { ...r }; });
@@ -1239,6 +1249,7 @@ async function resolveNight() {
   // 次の日へ
   await sb.from('www_games').update({ current_day: gameDay + 1, phase: 'day', night_step: 0 }).eq('id', gameId);
   nightInitKey = null;
+  resolvingNight = false;
   document.getElementById('nightSection').style.display = 'none';
   resetDayUI();
   loadGame();
