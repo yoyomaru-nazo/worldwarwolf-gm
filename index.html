@@ -396,7 +396,8 @@ document.getElementById('btnJudge').addEventListener('click', async () => {
       '処刑対象は ' + lastJudge.targets.map(t => '<b>' + t.seat + '番（' + names[t.side] + '）</b>').join('、') + ' です。処刑の前に確認ステップを行ってください。' +
       '<div class="small">判定理由：' + lastJudge.reason + '</div>';
     if (lastJudge.nejire) {
-      await showPopup(announce('投票の結果、ねじれが発生しました。\n本日の処刑対象は' + lastJudge.targets.map(t => t.seat + '番さん').join('、') + 'です'), 'アナウンスしました');
+      // 処刑対象のアナウンスは確認ステップのセリフと重複するので、ここではねじれの発生だけを伝える
+      await showPopup(announce('投票の結果、ねじれが発生しました。'), 'アナウンスしました');
     }
     // 身代わり候補：生存している狂信者（赤8番・白6番）
     const sel = document.getElementById('substituteSelect');
@@ -485,14 +486,15 @@ document.getElementById('btnExec').addEventListener('click', async () => {
     substitute_seat: substituteSeat, confirmed: true, abstentions: abstainState
   });
   document.getElementById('execStep').style.display = 'none';
-  // 処刑結果のポップアップ
+  // 処刑結果のポップアップ（処刑確定のアナウンスには夜への導入文を続ける）
+  const NIGHT_INTRO = 'それでは皆さん、目を閉じてください。夜がやってきます。';
   if (subFailed) {
     await showPopup(announce('あなたにはそんな度胸がなかったみたいです。'), 'アナウンスしました');
-    await showPopup(announce(lastJudge.targets.map(t => t.seat + '番').join('、') + 'が処刑されました'), 'アナウンスしました');
+    await showPopup(announce(lastJudge.targets.map(t => t.seat + '番さん').join('、') + 'が処刑されました。' + NIGHT_INTRO), 'アナウンスしました');
   } else if (substituteSeat) {
-    await showPopup(announce(substituteSeat + '番が身代わりで処刑されました' + (uncovered.length ? '\n' + uncovered.map(t => t.seat + '番').join('、') + 'が処刑されました' : '')), 'アナウンスしました');
+    await showPopup(announce(substituteSeat + '番さんが身代わりで処刑されました。' + (uncovered.length ? uncovered.map(t => t.seat + '番さん').join('、') + 'が処刑されました。' : '') + NIGHT_INTRO), 'アナウンスしました');
   } else {
-    await showPopup(announce(lastJudge.targets.map(t => t.seat + '番').join('、') + 'が処刑されました'), 'アナウンスしました');
+    await showPopup(announce(lastJudge.targets.map(t => t.seat + '番さん').join('、') + 'が処刑されました。' + NIGHT_INTRO), 'アナウンスしました');
   }
   lastJudge = null;
   renderBoard();
