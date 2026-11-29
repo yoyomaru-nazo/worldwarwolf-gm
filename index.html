@@ -54,7 +54,7 @@
 </style>
 </head>
 <body>
-<h1 class="gm-only">WorldWarWolf GM管理（v0.22 候補と襲撃文言の修正）</h1>
+<h1 class="gm-only">WorldWarWolf GM管理（v0.23 天界移動の即時案内）</h1>
 <div id="status" class="gm-only">接続中…</div>
 <div class="gm-only">
   <button class="start" id="btnStart">ゲーム開始（初期データ投入）</button>
@@ -495,7 +495,7 @@ function buildExecStepUI() {
 // ===== 日ごとの記録タブ：過去の日の投票・処刑・夜の行動を切り替えて確認できる =====
 let historyDay = null;  // 記録タブで表示中の日（nullなら現在の日）
 let lastTabGameDay = null;  // 前回タブを描画したときの現在の日（日が進んだときだけ追随するため）
-const ACTION_LABELS = { divine: '占い', medium: '霊媒', guard: '護衛', attack: '襲撃', substitute: '身代わり', killer_attack: '殺人鬼の襲撃', revive: '復活' };
+const ACTION_LABELS = { divine: '占い', medium: '霊媒', guard: '護衛', attack: '襲撃', substitute: '身代わり', killer_attack: '殺人鬼の襲撃', revive: '復活', heaven: '天界移動' };
 function roleNameOf(seat, side) {
   if (side === 'red') return RED[seat] || '';
   if (side === 'white') return WHITE[seat] || '';
@@ -988,20 +988,36 @@ function nightPanel(mode, infoHtml) {
   document.getElementById('nightHandWrap').style.display = mode === 'hand' ? 'block' : 'none';
 }
 
-// 天界にいる席：桃は死亡した時点で天界へ行くので候補から外す。桃以外の席は、
-// 夜開始時点で両サイドとも死亡している場合（＝前の朝までに天界へ移動済み）だけ外す。
-// 夜の途中で両サイド死亡した席は、朝の解決で天界へ移動するまでは席に残っているので候補に残す
+// 天界にいる席：両サイドとも死亡している席は、その時点で天界へ移動するので候補から外す
+// （桃は1サイドしかないので、死亡した時点で天界）
 function heavenSeatSet() {
   const set = new Set();
   for (let seat = 1; seat <= 14; seat++) {
     if (PEACH_SEATS.includes(seat)) {
       const r = stateOf(seat, 'peach');
       if (r && !r.alive) set.add(seat);
-    } else if (!snapshotAlive(seat, 'red') && !snapshotAlive(seat, 'white')) {
-      set.add(seat);
+    } else {
+      const rr = stateOf(seat, 'red'), rw = stateOf(seat, 'white');
+      if (rr && rw && !rr.alive && !rw.alive) set.add(seat);
     }
   }
   return set;
+}
+
+// 夜の途中で両サイドとも死亡した席があれば、その時点で天界移動を案内する
+// （2026-11-29ユーザー要望。朝の解決まで待たない）。案内済みは夜の行動記録に残し、
+// 朝の解決の天界ポップアップで二重に出さない
+async function announceHeavenIfFullyDead(seat, sideForRecord) {
+  if (PEACH_SEATS.includes(seat)) return;
+  await fetchStates();
+  const rr = stateOf(seat, 'red'), rw = stateOf(seat, 'white');
+  if (!rr || !rw || rr.alive || rw.alive) return;
+  // 地縛霊：村人陣営で、両サイドとも今夜襲撃で死亡した場合
+  const villageRoles = ['村人', '占い師', '霊媒師', '騎士', '信仰者'];
+  const isJibaku = villageRoles.includes(rr.role) && villageRoles.includes(rw.role)
+    && snapshotAlive(seat, 'red') && snapshotAlive(seat, 'white');
+  await recordNightAction(seat, sideForRecord, 'heaven', null, isJibaku ? '天界へ移動（地縛霊）' : '天界へ移動');
+  await showConfirmPopup(seat + '番は両サイドで死亡しました。\n天界へ移動してもらってください。' + (isJibaku ? '\n（地縛霊になりました。朝が来る前に10文字まで発言できます）' : ''), '天界へ移動しました');
 }
 
 function fillTargetSelect(defaultSeat, excludeSeats) {
@@ -1078,6 +1094,8 @@ async function showWolfAttackCheckGM(side, target) {
     verdict = '→ 護衛は成功していません。この襲撃で' + target + '番の' + SIDE_NAME[side] + 'は死亡します。';
   }
   await showPopup('襲撃の確認（GM用）\n' + SIDE_NAME[side] + 'の襲撃対象：' + target + '番\n' + SIDE_NAME[side] + 'の騎士の護衛先：' + guardText + '\n' + verdict, '確認しました');
+  // この襲撃でもう片方のサイドも死亡した場合は、その時点で天界移動を案内する
+  if (guard !== target) await announceHeavenIfFullyDead(target, side);
 }
 
 async function showKillerAttackCheckGM(target) {
@@ -1095,6 +1113,8 @@ async function showKillerAttackCheckGM(target) {
     verdict = '→ ' + part('red', gr) + '、' + part('white', gw) + 'します。';
   }
   await showPopup(head + verdict, '確認しました');
+  // 両サイドとも死亡した場合は、その時点で天界移動を案内する
+  await announceHeavenIfFullyDead(target, 'peach');
 }
 
 function humanOrNot(seat, side) {
@@ -1321,13 +1341,12 @@ async function showNightStep() {
       }
     }
     if (nightData.wolfAttacks[step.side] != null) {
-      // 二尾の人狼が死亡している場合は共同襲撃ではないので、文言を分ける
+      // 二尾の人狼と人狼の両方が生存している場合だけ、人狼側の確認を挟む。
+      // どちらか1人だけで襲撃が決まった場合は、続く襲撃確認は不要なので飛ばす
       const nibiRowW = stateOf(2, 'peach');
       const nibiAliveW = !!(nibiRowW && nibiRowW.alive);
-      const atkTxt = !nibiAliveW
-        ? '<b>' + sideName + '・人狼（' + seat + '番）</b>：襲撃対象は' + nightData.wolfAttacks[step.side] + '番です。（二尾の人狼は死亡しているため、普通の人狼のみの襲撃です）'
-        : '<b>' + sideName + '・人狼（' + seat + '番）</b>：襲撃対象は二尾の人狼と共同の' + nightData.wolfAttacks[step.side] + '番です。' + (row && row.alive ? '' : '（人狼は死亡していますが、二尾の襲撃は行われます）');
-      nightPanel('next', atkTxt);
+      if (!(nibiAliveW && row && row.alive)) return nightAdvance();
+      nightPanel('next', '<b>' + sideName + '・人狼（' + seat + '番）</b>：襲撃対象は二尾の人狼と共同の' + nightData.wolfAttacks[step.side] + '番です。');
       document.getElementById('btnNightNext').onclick = () => nightAdvance();
       return;
     }
@@ -1382,6 +1401,7 @@ async function showNightStep() {
       nightData.substitutes[step.side] = true;
       await recordNightAction(seat, step.side, 'substitute', 7, 'する');
       await settleWolfAttack(step.side);  // 身代わりの狂信者の死亡を即時反映
+      await announceHeavenIfFullyDead(seat, step.side);  // もう片方も死亡していれば天界移動を案内
       nightAdvance();
     };
     document.getElementById('btnSubNo').onclick = async () => {
@@ -1707,7 +1727,13 @@ async function resolveNight() {
     }
   }
   if (fullyDead.length) {
-    await showConfirmPopup('天界への移動が必要です。該当プレイヤーを天界へ移動してください。\n' + fullyDead.join('\n'), '天界へ移動しました');
+    // 夜の途中で天界移動を案内済みの席は除く
+    const { data: heavenActs } = await sb.from('www_night_actions').select('actor_seat').eq('game_id', gameId).eq('day', gameDay).eq('action_type', 'heaven');
+    const heavenDone = new Set((heavenActs || []).map(a => a.actor_seat));
+    const heavenList = fullyDead.filter((line, i) => !heavenDone.has(fullyDeadSeats[i]));
+    if (heavenList.length) {
+      await showConfirmPopup('天界への移動が必要です。該当プレイヤーを天界へ移動してください。\n' + heavenList.join('\n'), '天界へ移動しました');
+    }
   }
   // GM用サマリー：非公開情報を含む夜の結果の詳細（全体には読み上げない）
   let gmSummary = '夜の結果（GM用）\n';
