@@ -54,7 +54,7 @@
 </style>
 </head>
 <body>
-<h1 class="gm-only">WorldWarWolf GM管理（v0.23 天界移動の即時案内）</h1>
+<h1 class="gm-only">WorldWarWolf GM管理（v0.24 朝のサマリー廃止）</h1>
 <div id="status" class="gm-only">接続中…</div>
 <div class="gm-only">
   <button class="start" id="btnStart">ゲーム開始（初期データ投入）</button>
@@ -1683,49 +1683,8 @@ async function resolveNight() {
       if (aliveRow) continuations.push(seat + '番は' + SIDE_NAME[aliveRow.side] + 'の' + aliveRow.active_role + 'として継続します。');
     }
   }
-  // 襲撃の生存状態の確認：天界移動の有無に関係なく、襲撃があったら都度、護衛成功／失敗と生死をGMに表示する
-  {
-    const attackLines = [];
-    const finalAlive = (seat, side) => { const r = stateOf(seat, side); return !!(r && r.alive); };
-    for (const side of ['red', 'white']) {
-      const atk = nightData.wolfAttacks[side];
-      if (atk == null) continue;
-      const label = SIDE_NAME[side] + 'の人狼の襲撃：' + atk + '番';
-      if (nightData.guards[side] === atk) {
-        attackLines.push(label + ' → 騎士の護衛が成功しました。' + atk + '番は生存します。');
-      } else if (atk === 7 && nightData.substitutes[side]) {
-        const fs = actorSeatOf(side, '狂信者');
-        attackLines.push(label + ' → 護衛はありませんでしたが、狂信者（' + fs + '番）が身代わりになりました。7番は生存し、身代わりの' + SIDE_NAME[side] + 'は死亡します。');
-      } else if (PEACH_SEATS.includes(atk)) {
-        attackLines.push(label + ' → 護衛なし。' + (finalAlive(atk, 'peach') ? atk + '番は復活して生存します。' : atk + '番（桃）は死亡します。'));
-      } else {
-        attackLines.push(label + ' → 護衛なし。' + (finalAlive(atk, side) ? atk + '番は復活して生存します。' : atk + '番の' + SIDE_NAME[side] + 'は死亡します。' + (finalAlive(atk, side === 'red' ? 'white' : 'red') ? 'もう片方のサイドで生存し、継続します。' : '')));
-      }
-    }
-    const ka2 = nightData.killerAttack;
-    if (ka2 != null) {
-      const label = '殺人鬼の襲撃：' + ka2 + '番';
-      if ([2, 9, 13].includes(ka2)) {
-        attackLines.push(label + ' → 対象は人狼のため殺害できませんでした。' + ka2 + '番は生存します。');
-      } else if (PEACH_SEATS.includes(ka2)) {
-        if (nightData.guards.red === ka2 || nightData.guards.white === ka2) {
-          attackLines.push(label + ' → 騎士の護衛が成功しました。' + ka2 + '番は生存します。');
-        } else {
-          attackLines.push(label + ' → 護衛なし。' + (finalAlive(ka2, 'peach') ? ka2 + '番は復活して生存します。' : ka2 + '番（桃）は死亡します。'));
-        }
-      } else {
-        const parts = [];
-        for (const side of ['red', 'white']) {
-          if (nightData.guards[side] === ka2) parts.push(SIDE_NAME[side] + 'は護衛が成功して生存');
-          else parts.push(SIDE_NAME[side] + 'は護衛なしで' + (finalAlive(ka2, side) ? '復活して生存' : '死亡'));
-        }
-        attackLines.push(label + ' → ' + parts.join('、') + 'します。');
-      }
-    }
-    if (attackLines.length) {
-      await showPopup('襲撃の結果を確認してください。\n' + attackLines.join('\n'), '確認しました');
-    }
-  }
+  // 襲撃結果のまとめ表示はしない（2026-11-29ユーザー確定）：結果は襲撃の都度GM確認済みで、
+  // 処理ログ（日ごとの記録）にも残るため、朝を迎えるタイミングでは繰り返さない
   if (fullyDead.length) {
     // 夜の途中で天界移動を案内済みの席は除く
     const { data: heavenActs } = await sb.from('www_night_actions').select('actor_seat').eq('game_id', gameId).eq('day', gameDay).eq('action_type', 'heaven');
@@ -1735,14 +1694,8 @@ async function resolveNight() {
       await showConfirmPopup('天界への移動が必要です。該当プレイヤーを天界へ移動してください。\n' + heavenList.join('\n'), '天界へ移動しました');
     }
   }
-  // GM用サマリー：非公開情報を含む夜の結果の詳細（全体には読み上げない）
-  let gmSummary = '夜の結果（GM用）\n';
-  gmSummary += deaths.length ? '昨晩の死亡者：' + deaths.join('、') + '\n' : '昨晩の死亡者はいませんでした。\n';
-  if (continuations.length) gmSummary += continuations.join('\n') + '\n';
-  if (revived.length) gmSummary += revived.map(s => s + '番').join('、') + 'は襲撃されましたが、復活しました。\n';
-  if (revivedExec.length) gmSummary += revivedExec.map(s => s + '番').join('、') + 'は昼に処刑されましたが、復活しました。\n';
-  if (jibaku.length) gmSummary += jibaku.map(s => s + '番').join('、') + 'が地縛霊になりました。（ゲーム中1回だけ、朝が来る前に10文字まで発言できます）\n';
-  await showPopup(gmSummary, '確認しました');
+  // 夜の結果サマリーも表示しない（同上）。このタイミングで出すのは、まだ処理すべきこと
+  // （未案内の天界移動の確認）と、全体アナウンスの内容だけ
   // 全体アナウンス：全体に言うべきことだけを伝える（2026-11-29ユーザー確定）。
   // 天界へ行った人（両サイドで死亡した人）だけが公開情報。片サイドだけの死亡・
   // 役職の変化・復活は、プレイヤーの推理の対象になる非公開情報なので全体には伝えない
