@@ -47,7 +47,7 @@
 </style>
 </head>
 <body>
-<h1 class="gm-only">WorldWarWolf GM管理（v0.9 通知文とねじれ0票修正）</h1>
+<h1 class="gm-only">WorldWarWolf GM管理（v0.10 襲撃対象の制限）</h1>
 <div id="status" class="gm-only">接続中…</div>
 <div class="gm-only">
   <button class="start" id="btnStart">ゲーム開始（初期データ投入）</button>
@@ -696,28 +696,29 @@ function nightPanel(mode, infoHtml) {
   document.getElementById('nightHandWrap').style.display = mode === 'hand' ? 'block' : 'none';
 }
 
-function fillTargetSelect(defaultSeat) {
+function fillTargetSelect(defaultSeat, excludeSeats) {
   // プレイヤーが見る選択肢なので、席番号だけを表示する（桃などのGM情報は出さない）
   const sel = document.getElementById('nightTarget');
   sel.innerHTML = '';
   for (let seat = 1; seat <= 14; seat++) {
+    if (excludeSeats && excludeSeats.includes(seat)) continue;  // 選べない対象は候補に出さない
     const opt = document.createElement('option');
     opt.value = seat;
     opt.textContent = seat + '番';
     sel.appendChild(opt);
   }
-  if (defaultSeat) sel.value = defaultSeat;
+  if (defaultSeat && !(excludeSeats && excludeSeats.includes(defaultSeat))) sel.value = defaultSeat;
 }
 
 // プレイヤーに端末を渡す：GM情報（役職一覧・投票結果など）を隠し、対象選択だけを見せる。
 // 最初に「あなたは〇番席のプレイヤーですか？」の本人確認（チェック＋OK）を出す。
 // onDecide(target) が false を返したら選択画面に留まる（護衛の連続チェックなど）
-async function showPlayerSelect(actorSeat, defaultSeat, onDecide, onAfterReturn) {
+async function showPlayerSelect(actorSeat, defaultSeat, onDecide, onAfterReturn, excludeSeats) {
   document.body.classList.add('player-mode');
   nightPanel('none', '');
   await showPopup('あなたは' + actorSeat + '番席のプレイヤーですか？正しければ、OKを押してください。', 'はい、私です');
   nightPanel('target', '<b>対象を選んでください。</b>');
-  fillTargetSelect(defaultSeat);
+  fillTargetSelect(defaultSeat, excludeSeats);
   document.getElementById('btnNightOk').onclick = async () => {
     const target = +document.getElementById('nightTarget').value;
     // 誤選択防止：確定前に、選んだ対象で間違いないかチェックボックス付きで確認する
@@ -997,11 +998,14 @@ async function showNightStep() {
     }
     nightPanel('hand', '<b>' + sideName + 'の襲撃</b>：' + situation + '<br>代表として' + repSeat + '番のプレイヤーに端末を渡してください。');
     document.getElementById('btnHandOver').onclick = () => {
+      // 襲撃対象の制限（2026-11-29ユーザー確定）：自害不可＋同サイドの普通の人狼は襲撃できない。
+      // 代表は通常2番（二尾）なので、自分（代表）を外すことは2番を外すことと同義。もう片方のサイドの人狼は
+      // このサイドでは狂人なので襲撃できる（例：赤の襲撃で9番は対象のまま、白の襲撃で13番は対象のまま）
       showPlayerSelect(repSeat, null, async (target) => {
         nightData.wolfAttacks[step.side] = target;
         await recordNightAction(repSeat, step.side, 'attack', target, '襲撃');
         await showPopup('決定しました。GMに端末を戻してください。', '確認しました');
-      }, (target) => showWolfAttackCheckGM(step.side, target));
+      }, (target) => showWolfAttackCheckGM(step.side, target), [repSeat, wolfSeat, 2]);
     };
     return;
   }
@@ -1025,7 +1029,7 @@ async function showNightStep() {
         nightData.wolfAttacks[step.side] = target;
         await recordNightAction(seat, step.side, 'attack', target, '襲撃');
         await showPopup('決定しました。GMに端末を戻してください。', '確認しました');
-      }, (target) => showWolfAttackCheckGM(step.side, target));
+      }, (target) => showWolfAttackCheckGM(step.side, target), [seat, 2]);
     };
     return;
   }
