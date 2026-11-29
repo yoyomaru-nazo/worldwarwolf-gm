@@ -32,6 +32,9 @@
   .line { font-size: 18px; font-weight: bold; margin: 12px 0; }
   /* GM用ポップアップ（セリフ・アナウンスの見落とし防止。チェック＋OKで閉じる） */
   #popupOverlay { display: none; position: fixed; inset: 0; background: rgba(0,0,0,0.75); z-index: 100; align-items: center; justify-content: center; }
+  /* 端末返却オーバーレイ：プレイヤーに「GMに返してください」と表示し、GMが中央を5回タップすると次へ進む */
+  #returnOverlay { display: none; position: fixed; inset: 0; background: rgba(0,0,0,0.92); z-index: 90; align-items: center; justify-content: center; }
+  #returnBox { font-size: 22px; font-weight: bold; text-align: center; padding: 48px 32px; border: 2px solid #666; border-radius: 12px; background: #1e1e1e; max-width: 84vw; }
   #popupBox { background: #1e1e1e; border: 2px solid #888; border-radius: 12px; padding: 24px; max-width: 88vw; text-align: center; }
   #popupText { font-size: 20px; font-weight: bold; line-height: 1.8; white-space: pre-line; margin-bottom: 18px; }
   #popupBox label { font-size: 16px; display: block; margin-bottom: 14px; cursor: pointer; }
@@ -110,6 +113,11 @@
   </div>
 </div>
 
+<!-- 端末返却オーバーレイ（プレイヤー向け） -->
+<div id="returnOverlay">
+  <div id="returnBox">GMに端末を返してください。</div>
+</div>
+
 <!-- GM用ポップアップ -->
 <div id="popupOverlay">
   <div id="popupBox">
@@ -149,6 +157,9 @@ async function loadGame() {
     // ロック判定：昼フェーズ以外、またはその日の投票が集計済み（confirmed）なら、翌日まで入力不可
     const { data: vr } = await sb.from('www_vote_results').select('confirmed').eq('game_id', gameId).eq('day', gameDay).maybeSingle();
     votesLocked = data[0].phase !== 'day' || !!(vr && vr.confirmed);
+    // 「夜へ進む」は、その日の処刑処理が確定した後（昼フェーズ中）だけ表示する。それ以外では出さない
+    document.getElementById('btnToNight').style.display =
+      (data[0].phase === 'day' && vr && vr.confirmed) ? 'inline-block' : 'none';
     buildVoteInputs();
     applyVoteLock();
     // 昼フェーズ以外では、集計ボタンと「集計をやり直す」も使えないようにする。
@@ -355,6 +366,7 @@ document.getElementById('btnJudge').addEventListener('click', async () => {
   // 集計開始：ステッパーを無効化し、集計中ポップアップを出す
   votesLocked = true;
   setSteppersEnabled(false);
+  document.getElementById('btnToNight').style.display = 'none';
   document.getElementById('btnRejudge').style.display = 'inline-block';
   await fetchStates();
   const votes = {};
@@ -508,9 +520,11 @@ document.getElementById('btnExec').addEventListener('click', async () => {
     }
   }
   const main = lastJudge.targets[0];
+  const second = lastJudge.targets[1] || null;  // 処刑対象が2人の場合は2人目も記録する（呼び戻し・霊媒で使う）
   await sb.from('www_vote_results').upsert({
     game_id: gameId, day: gameDay, nejire: lastJudge.nejire,
     execution_seat: main.seat, execution_side: main.side,
+    execution_seat2: second ? second.seat : null, execution_side2: second ? second.side : null,
     substitute_seat: substituteSeat, confirmed: true, abstentions: abstainState
   });
   document.getElementById('execStep').style.display = 'none';
@@ -546,6 +560,7 @@ document.getElementById('btnRejudge').addEventListener('click', async () => {
   document.getElementById('judgeResult').innerHTML = '';
   document.getElementById('execStep').style.display = 'none';
   document.getElementById('btnRejudge').style.display = 'none';
+  document.getElementById('btnToNight').style.display = 'none';
   const bj = document.getElementById('btnJudge');
   bj.disabled = false; bj.textContent = '集計して判定する';
   const bc = document.getElementById('btnConfirmStep');
@@ -706,9 +721,28 @@ async function showPlayerSelect(actorSeat, defaultSeat, onDecide) {
     const target = +document.getElementById('nightTarget').value;
     const ok = await onDecide(target);
     if (ok === false) return;
+    // 結果を見た直後にGM画面へ戻すと危険なので、まず返却案内を出し、GMが中央を5回タップしたら次へ進む
+    await waitReturnToGM();
     document.body.classList.remove('player-mode');
     nightAdvance();
   };
+}
+
+// 端末返却オーバーレイ：「GMに端末を返してください。」を表示し、中央のボックスを5回タップされたら解決する
+function waitReturnToGM() {
+  return new Promise(resolve => {
+    const ov = document.getElementById('returnOverlay');
+    ov.style.display = 'flex';
+    let taps = 0;
+    ov.onclick = () => {
+      taps++;
+      if (taps >= 5) {
+        ov.style.display = 'none';
+        ov.onclick = null;
+        resolve();
+      }
+    };
+  });
 }
 
 function humanOrNot(seat, side) {
@@ -731,12 +765,18 @@ async function showNightStep() {
     const { data: vr } = await sb.from('www_vote_results').select('*').eq('game_id', gameId).eq('day', gameDay).maybeSingle();
     const recalls = [];
     if (vr && vr.execution_seat) {
-      // 処刑対象：処刑されたサイドで死亡し、もう片方で生きていれば呼び戻す（身代わりで助かった場合は死亡していないので対象外）
-      const t = stateOf(vr.execution_seat, vr.execution_side);
-      if (t && !t.alive && !PEACH_SEATS.includes(vr.execution_seat)) {
-        const other = vr.execution_side === 'red' ? 'white' : 'red';
-        const o = stateOf(vr.execution_seat, other);
-        if (o && o.alive) recalls.push(vr.execution_seat);
+      // 処刑対象（最大2人）：処刑されたサイドで死亡し、もう片方で生きていれば呼び戻す（身代わりで助かった場合は死亡していないので対象外）
+      const execRecords = [
+        { seat: vr.execution_seat, side: vr.execution_side },
+        { seat: vr.execution_seat2, side: vr.execution_side2 }
+      ].filter(r => r.seat);
+      for (const rec of execRecords) {
+        const t = stateOf(rec.seat, rec.side);
+        if (t && !t.alive && !PEACH_SEATS.includes(rec.seat)) {
+          const other = rec.side === 'red' ? 'white' : 'red';
+          const o = stateOf(rec.seat, other);
+          if (o && o.alive && !recalls.includes(rec.seat)) recalls.push(rec.seat);
+        }
       }
       // 身代わりの狂信者：身代わりしたサイドで死亡し、もう片方で生きていれば呼び戻す
       if (vr.substitute_seat) {
@@ -795,6 +835,10 @@ async function showNightStep() {
       }
       const tRow = stateOf(vr.execution_seat, vr.execution_side);
       if (tRow && !tRow.alive) diedOn.push({ seat: vr.execution_seat, side: vr.execution_side });
+      if (vr.execution_seat2) {
+        const t2Row = stateOf(vr.execution_seat2, vr.execution_side2);
+        if (t2Row && !t2Row.alive) diedOn.push({ seat: vr.execution_seat2, side: vr.execution_side2 });
+      }
       const mine = diedOn.find(d => d.side === step.side) || diedOn.find(d => d.side === 'peach');
       if (mine) readSeat = mine.seat;
     }
@@ -811,6 +855,7 @@ async function showNightStep() {
         await recordNightAction(seat, step.side, 'medium', null, '失敗');
         await showPopup('あなたの行動は失敗しました。', '確認しました');
       }
+      await waitReturnToGM();
       document.body.classList.remove('player-mode');
       nightAdvance();
     };
