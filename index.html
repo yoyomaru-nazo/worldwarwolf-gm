@@ -47,7 +47,7 @@
 </style>
 </head>
 <body>
-<h1 class="gm-only">WorldWarWolf GM管理（v0.8 占い師への役職変化通知）</h1>
+<h1 class="gm-only">WorldWarWolf GM管理（v0.8.1 占い師への役職変化通知）</h1>
 <div id="status" class="gm-only">接続中…</div>
 <div class="gm-only">
   <button class="start" id="btnStart">ゲーム開始（初期データ投入）</button>
@@ -793,7 +793,9 @@ function humanOrNot(seat, side) {
 }
 
 async function showNightStep() {
-  document.getElementById('btnNightNext').disabled = false;  // 解決で無効化したボタンが次の夜に残らないように戻す
+  const bnn = document.getElementById('btnNightNext');
+  bnn.disabled = false;  // 解決で無効化したボタンが次の夜に残らないように戻す
+  bnn.textContent = '次へ進む';  // 「結果を反映中…」などの前夜の表示も残さない
   await fetchStates();
   const step = nightSteps[nightStepIdx];
   const info = document.getElementById('nightStepInfo');
