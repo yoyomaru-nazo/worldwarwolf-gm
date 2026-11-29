@@ -325,7 +325,7 @@ document.getElementById('btnJudge').addEventListener('click', async () => {
     if (present) survivors++;
   }
   if (totalCast !== survivors) {
-    await showPopup('票数が合いません。\n投げられた票＋放棄：' + totalCast + '票\n席に残っている人：' + survivors + '人\n入力を確認してください', '確認しました');
+    await showPopup('票数が合いません。\n渡されたバラ＋放棄：' + totalCast + '票\n席に残っている人：' + survivors + '人\n入力を確認してください', '確認しました');
     // 判定には進まず、入力を直せる状態に戻す
     setSteppersEnabled(true);
     document.getElementById('btnRejudge').style.display = 'none';
@@ -425,18 +425,29 @@ document.getElementById('btnExec').addEventListener('click', async () => {
   const subVal = document.getElementById('substituteSelect').value;
   let substituteSeat = null;
   let uncovered = [];  // 身代わりで助からなかった処刑対象
+  let subFailed = false;  // 色違いの身代わり宣言（受け付けるが不成立になる）
   if (subVal) {
     const [seat, side] = subVal.split(':');
     substituteSeat = +seat;
-    // 身代わりした狂信者はそのサイドだけ死亡する。身代わりは1人分まで：
-    // 処刑対象が2人の場合は、選んだ1人だけが助かり、もう1人は処刑される
-    await sb.from('www_side_states').update({ alive: false }).eq('game_id', gameId).eq('seat', substituteSeat).eq('side', side);
-    const coveredSeat = lastJudge.targets.length > 1
-      ? +document.getElementById('subCoverSelect').value
-      : lastJudge.targets[0].seat;
-    for (const t of lastJudge.targets) {
-      if (t.seat !== coveredSeat) {
-        uncovered.push(t);
+    const coveredTarget = lastJudge.targets.length > 1
+      ? lastJudge.targets.find(t => t.seat === +document.getElementById('subCoverSelect').value)
+      : lastJudge.targets[0];
+    // 身代わりは同じ色の対象にだけ成立する（桃の対象には赤白どちらの狂信者でも成立）。
+    // 色違いの宣言は受け付けるが不成立：狂信者は死なず、処刑はそのまま実行される
+    const colorMatch = coveredTarget.side === 'peach' || coveredTarget.side === side;
+    if (colorMatch) {
+      // 身代わりした狂信者はそのサイドだけ死亡する。身代わりは1人分まで：
+      // 処刑対象が2人の場合は、選んだ1人だけが助かり、もう1人は処刑される
+      await sb.from('www_side_states').update({ alive: false }).eq('game_id', gameId).eq('seat', substituteSeat).eq('side', side);
+      for (const t of lastJudge.targets) {
+        if (t.seat !== coveredTarget.seat) {
+          uncovered.push(t);
+          await sb.from('www_side_states').update({ alive: false }).eq('game_id', gameId).eq('seat', t.seat).eq('side', t.side);
+        }
+      }
+    } else {
+      subFailed = true;
+      for (const t of lastJudge.targets) {
         await sb.from('www_side_states').update({ alive: false }).eq('game_id', gameId).eq('seat', t.seat).eq('side', t.side);
       }
     }
@@ -453,7 +464,10 @@ document.getElementById('btnExec').addEventListener('click', async () => {
   });
   document.getElementById('execStep').style.display = 'none';
   // 処刑結果のポップアップ
-  if (substituteSeat) {
+  if (subFailed) {
+    await showPopup(announce('あなたにはそんな度胸がなかったみたいです。'), 'アナウンスしました');
+    await showPopup(announce(lastJudge.targets.map(t => t.seat + '番').join('、') + 'が処刑されました'), 'アナウンスしました');
+  } else if (substituteSeat) {
     await showPopup(announce(substituteSeat + '番が身代わりで処刑されました' + (uncovered.length ? '\n' + uncovered.map(t => t.seat + '番').join('、') + 'が処刑されました' : '')), 'アナウンスしました');
   } else {
     await showPopup(announce(lastJudge.targets.map(t => t.seat + '番').join('、') + 'が処刑されました'), 'アナウンスしました');
