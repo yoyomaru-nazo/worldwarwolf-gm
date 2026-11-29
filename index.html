@@ -42,12 +42,19 @@
   #popupOk:disabled { background: #555; color: #999; cursor: not-allowed; }
   #popupCancel { font-size: 17px; padding: 10px 20px; background: #444; color: #eee; display: none; }
   .stepper button:disabled { background: #222; color: #666; cursor: not-allowed; }
+  /* 日ごとの記録タブ */
+  #dayTabs { margin: 8px 0; }
+  #dayTabs button { background: #333; color: #eee; padding: 8px 14px; }
+  #dayTabs button.active { background: #1565c0; color: #fff; }
+  #dayHistory { font-size: 14px; line-height: 1.7; }
+  #dayHistory h3 { font-size: 15px; margin: 14px 0 4px; }
+  #dayHistory table { margin-top: 6px; }
   /* プレイヤーモード：端末をプレイヤーに渡している間、GM情報（役職一覧・投票結果など）を隠す */
   body.player-mode .gm-only { display: none !important; }
 </style>
 </head>
 <body>
-<h1 class="gm-only">WorldWarWolf GM管理（v0.13 役職変化の案内を全役職に拡大）</h1>
+<h1 class="gm-only">WorldWarWolf GM管理（v0.14 再開と日ごとタブ）</h1>
 <div id="status" class="gm-only">接続中…</div>
 <div class="gm-only">
   <button class="start" id="btnStart">ゲーム開始（初期データ投入）</button>
@@ -92,6 +99,12 @@
       <button class="exec" id="btnExec">処刑を確定する</button>
     </div>
   </div>
+</div>
+
+<div id="historySection" class="gm-only" style="display:none">
+  <h2>日ごとの記録</h2>
+  <div id="dayTabs"></div>
+  <div id="dayHistory"></div>
 </div>
 
 <div id="nightSection" style="display:none">
@@ -155,8 +168,16 @@ async function loadGame() {
     document.getElementById('voteSection').style.display = 'block';
     document.getElementById('voteDay').textContent = gameDay;
     // ロック判定：昼フェーズ以外、またはその日の投票が集計済み（confirmed）なら、翌日まで入力不可
-    const { data: vr } = await sb.from('www_vote_results').select('confirmed').eq('game_id', gameId).eq('day', gameDay).maybeSingle();
-    votesLocked = data[0].phase !== 'day' || !!(vr && vr.confirmed);
+    const { data: vr } = await sb.from('www_vote_results').select('*').eq('game_id', gameId).eq('day', gameDay).maybeSingle();
+    // 投票入力の復元（リロード・ブラウザバック対策）：下書き保存された票と放棄数をDBから戻す
+    const { data: savedVotes } = await sb.from('www_votes').select('*').eq('game_id', gameId).eq('day', gameDay);
+    for (const k of Object.keys(votesState)) delete votesState[k];
+    (savedVotes || []).forEach(r => { votesState[r.seat] = { r: r.red_roses, w: r.white_roses }; });
+    abstainState = (vr && typeof vr.abstentions === 'number') ? vr.abstentions : 0;
+    document.getElementById('abstCount').textContent = abstainState;
+    // 集計済み（処刑対象あり）で処刑がまだ未確定なら、集計済みの状態として扱う（下の復元処理へ）
+    const tallied = !!(vr && !vr.confirmed && (vr.execution_seat || (Array.isArray(vr.execution_targets) && vr.execution_targets.length)));
+    votesLocked = data[0].phase !== 'day' || !!(vr && vr.confirmed) || tallied;
     // 「夜へ進む」は、その日の処刑処理が確定した後（昼フェーズ中）だけ表示する。それ以外では出さない
     document.getElementById('btnToNight').style.display =
       (data[0].phase === 'day' && vr && vr.confirmed) ? 'inline-block' : 'none';
@@ -179,12 +200,28 @@ async function loadGame() {
       document.getElementById('nightSection').style.display = 'none';
       nightInitKey = null;
     }
+    // 集計済み・処刑未確定の復元：判定を再計算し、処刑ステップのUIを組み直す
+    if (tallied && data[0].phase === 'day') {
+      const votes = {};
+      for (let seat = 1; seat <= 14; seat++) {
+        const v = votesState[seat] || { r: 0, w: 0 };
+        votes[seat] = { r: v.r, w: v.w };
+      }
+      lastJudge = judgeVotes(votes);
+      const bj = document.getElementById('btnJudge');
+      bj.disabled = true; bj.textContent = '集計済み ✓';
+      document.getElementById('btnRejudge').style.display = 'inline-block';
+      await fetchStates();
+      buildExecStepUI();
+    }
     renderBoard();
+    renderDayTabs();
   } else {
     gameId = null;
     document.getElementById('status').textContent = 'ゲーム未開始。「ゲーム開始」を押してください。';
     document.getElementById('board').innerHTML = '';
     document.getElementById('voteSection').style.display = 'none';
+    document.getElementById('historySection').style.display = 'none';
   }
 }
 
@@ -240,6 +277,7 @@ let abstainState = 0;  // 投票放棄の人数（全体カウント）
 function changeAbstain(delta) {
   abstainState = Math.min(14, Math.max(0, abstainState + delta));
   document.getElementById('abstCount').textContent = abstainState;
+  persistVoteDraft();
 }
 document.getElementById('abstMinus').addEventListener('click', () => changeAbstain(-1));
 document.getElementById('abstPlus').addEventListener('click', () => changeAbstain(1));
@@ -247,6 +285,24 @@ document.getElementById('abstPlus').addEventListener('click', () => changeAbstai
 function changeVote(seat, color, delta) {
   votesState[seat][color] = Math.max(0, votesState[seat][color] + delta);
   document.getElementById('vc' + color + seat).textContent = votesState[seat][color];
+  persistVoteDraft();
+}
+
+// 投票入力の下書き保存：入力のたびにDBへ保存しておき、リロードやブラウザバックのあとでも
+// 続きから再開できるようにする（保存先は本記録と同じ www_votes／www_vote_results の下書き）
+let voteSaveTimer = null;
+function persistVoteDraft() {
+  if (!gameId || votesLocked) return;
+  clearTimeout(voteSaveTimer);
+  voteSaveTimer = setTimeout(async () => {
+    const rows = [];
+    for (let seat = 1; seat <= 14; seat++) {
+      const v = votesState[seat] || { r: 0, w: 0 };
+      rows.push({ game_id: gameId, day: gameDay, seat, red_roses: v.r, white_roses: v.w });
+    }
+    await sb.from('www_votes').upsert(rows);
+    await sb.from('www_vote_results').upsert({ game_id: gameId, day: gameDay, abstentions: abstainState });
+  }, 350);
 }
 
 // 投票の自動判定（仕様の集計ルール通り）
@@ -382,6 +438,108 @@ function applyVoteLock() {
   setSteppersEnabled(!votesLocked);
 }
 
+// 処刑ステップのUI（判定表示・身代わり候補・カバー選択）を組み立てる。
+// 集計直後と、リロード後の「集計済み・処刑未確定」復元の両方から使う
+function buildExecStepUI() {
+  const names = { red: '赤サイド', white: '白サイド', peach: '桃' };
+  const div = document.getElementById('judgeResult');
+  const execDiv = document.getElementById('execStep');
+  div.innerHTML = '判定：' + (lastJudge.nejire ? '<b>ねじれ発生</b>・' : '') +
+    '処刑対象は ' + lastJudge.targets.map(t => '<b>' + t.seat + '番（' + names[t.side] + '）</b>').join('、') + ' です。処刑の前に確認ステップを行ってください。' +
+    '<div class="small">判定理由：' + lastJudge.reason + '</div>';
+  // 身代わり候補：生存している狂信者（赤8番・白6番）
+  const sel = document.getElementById('substituteSelect');
+  sel.innerHTML = '<option value="">なし</option>';
+  [[8, 'red'], [6, 'white']].forEach(([seat, side]) => {
+    const row = stateOf(seat, side);
+    if (row && row.alive) {
+      const opt = document.createElement('option');
+      opt.value = seat;
+      opt.textContent = seat + '番（' + (side === 'red' ? '赤' : '白') + 'の狂信者）';
+      sel.appendChild(opt);
+    }
+  });
+  // カバー先候補：生存している村人（赤1・4・11、白3・12）
+  const coverSel = document.getElementById('subCoverSelect');
+  coverSel.innerHTML = '';
+  [[1, 'red'], [4, 'red'], [11, 'red'], [3, 'white'], [12, 'white']].forEach(([seat, side]) => {
+    const row = stateOf(seat, side);
+    if (row && row.alive) {
+      const opt = document.createElement('option');
+      opt.value = seat + ':' + side;
+      opt.textContent = seat + '番（' + (side === 'red' ? '赤' : '白') + 'の村人）';
+      coverSel.appendChild(opt);
+    }
+  });
+  const coverWrap = document.getElementById('subCoverWrap');
+  const updateCoverWrap = () => { coverWrap.style.display = sel.value ? 'block' : 'none'; };
+  sel.onchange = updateCoverWrap;
+  updateCoverWrap();
+  execDiv.style.display = 'block';
+  // 確認ステップは未実施の状態に戻す（実施済みの場合は呼び出し側で済み表示にする）
+  const bc = document.getElementById('btnConfirmStep');
+  bc.disabled = false; bc.textContent = '確認ステップを開く（GMのセリフ）'; bc.style.background = '';
+  document.getElementById('execMain').style.display = 'none';
+}
+
+// ===== 日ごとの記録タブ：過去の日の投票・処刑・夜の行動を切り替えて確認できる =====
+let historyDay = null;  // 記録タブで表示中の日（nullなら現在の日）
+const ACTION_LABELS = { divine: '占い', medium: '霊媒', guard: '護衛', attack: '襲撃', substitute: '身代わり', killer_attack: '殺人鬼の襲撃' };
+function roleNameOf(seat, side) {
+  if (side === 'red') return RED[seat] || '';
+  if (side === 'white') return WHITE[seat] || '';
+  return PEACH[seat] || '';
+}
+async function renderDayTabs() {
+  if (!gameId) return;
+  document.getElementById('historySection').style.display = 'block';
+  if (historyDay === null || historyDay > gameDay) historyDay = gameDay;
+  if (historyDay === gameDay - 1) historyDay = gameDay;  // 現在の日を見ていたら、日が進んでも追随する
+  const tabs = document.getElementById('dayTabs');
+  tabs.innerHTML = '';
+  for (let d = 1; d <= gameDay; d++) {
+    const b = document.createElement('button');
+    b.textContent = d + '日目';
+    if (d === historyDay) b.className = 'active';
+    b.onclick = () => { historyDay = d; renderDayTabs(); };
+    tabs.appendChild(b);
+  }
+  await renderDayHistory(historyDay);
+}
+async function renderDayHistory(day) {
+  const div = document.getElementById('dayHistory');
+  const results = await Promise.all([
+    sb.from('www_votes').select('*').eq('game_id', gameId).eq('day', day).order('seat'),
+    sb.from('www_vote_results').select('*').eq('game_id', gameId).eq('day', day).maybeSingle(),
+    sb.from('www_night_actions').select('*').eq('game_id', gameId).eq('day', day).order('step_order')
+  ]);
+  const votes = results[0].data || [];
+  const vr = results[1].data;
+  const acts = results[2].data || [];
+  let html = '';
+  if (votes.length) {
+    html += '<h3>投票</h3><table><tr><th>席</th><th>赤バラ</th><th>白バラ</th></tr>' +
+      votes.map(v => '<tr><td>' + v.seat + (PEACH_SEATS.includes(v.seat) ? '（桃）' : '') + '</td><td>' + v.red_roses + '</td><td>' + v.white_roses + '</td></tr>').join('') +
+      '</table><div>投票放棄：' + (vr && typeof vr.abstentions === 'number' ? vr.abstentions : '-') + '</div>';
+  }
+  if (vr && (vr.execution_seat || (Array.isArray(vr.execution_targets) && vr.execution_targets.length) || vr.confirmed)) {
+    const targets = execTargetsOf(vr);
+    const sideJa = { red: '赤', white: '白', peach: '桃' };
+    html += '<h3>判定・処刑</h3><div>' +
+      (vr.nejire ? 'ねじれ発生。' : '') +
+      (targets.length ? '処刑対象：' + targets.map(t => t.seat + '番（' + sideJa[t.side] + '）').join('、') : '処刑なし') +
+      (vr.substitute_seat ? '／身代わり：' + vr.substitute_seat + '番' : '') +
+      (vr.confirmed ? '' : '（処刑は未確定）') + '</div>';
+  }
+  if (acts.length) {
+    html += '<h3>夜の行動</h3>' + acts.map(a =>
+      '<div>' + (SIDE_NAME[a.actor_side] || a.actor_side || '') + '・' + roleNameOf(a.actor_seat, a.actor_side) + '（' + a.actor_seat + '番）の' +
+      (ACTION_LABELS[a.action_type] || a.action_type) +
+      (a.target_seat ? ' → ' + a.target_seat + '番' : '') + '：' + (a.result || '') + '</div>').join('');
+  }
+  div.innerHTML = html || '<div>この日の記録はまだありません。</div>';
+}
+
 document.getElementById('btnJudge').addEventListener('click', async () => {
   // 集計開始：ステッパーを無効化し、集計中ポップアップを出す
   votesLocked = true;
@@ -417,6 +575,17 @@ document.getElementById('btnJudge').addEventListener('click', async () => {
   const rows = Object.entries(votes).map(([seat, v]) => ({ game_id: gameId, day: gameDay, seat: +seat, red_roses: v.r, white_roses: v.w }));
   await sb.from('www_votes').upsert(rows);
   lastJudge = judgeVotes(votes);
+  // 集計結果を下書きとして保存しておく（リロードしても集計済みの状態から再開できるように）
+  {
+    const t0 = lastJudge.targets[0] || null;
+    const t1 = lastJudge.targets[1] || null;
+    await sb.from('www_vote_results').upsert({
+      game_id: gameId, day: gameDay, nejire: lastJudge.nejire,
+      execution_seat: t0 ? t0.seat : null, execution_side: t0 ? t0.side : null,
+      execution_seat2: t1 ? t1.seat : null, execution_side2: t1 ? t1.side : null,
+      execution_targets: lastJudge.targets, abstentions: abstainState, confirmed: false
+    });
+  }
   await showTransientPopup('集計中です…', 700);
   // 集計結果をポップアップで表示し、確認（OK）を促す
   let maxA = 0, maxR = 0, maxW = 0;
@@ -451,48 +620,18 @@ document.getElementById('btnJudge').addEventListener('click', async () => {
       loadGame();
     }
   } else {
-    const names = { red: '赤サイド', white: '白サイド', peach: '桃' };
-    div.innerHTML = '判定：' + (lastJudge.nejire ? '<b>ねじれ発生</b>・' : '') +
-      '処刑対象は ' + lastJudge.targets.map(t => '<b>' + t.seat + '番（' + names[t.side] + '）</b>').join('、') + ' です。処刑の前に確認ステップを行ってください。' +
-      '<div class="small">判定理由：' + lastJudge.reason + '</div>';
     if (lastJudge.nejire) {
       // 処刑対象のアナウンスは確認ステップのセリフと重複するので、ここではねじれの発生だけを伝える
       await showPopup(announce('投票の結果、ねじれが発生しました。'), 'アナウンスしました');
     }
-    // 身代わり候補：生存している狂信者（赤8番・白6番）
-    const sel = document.getElementById('substituteSelect');
-    sel.innerHTML = '<option value="">なし</option>';
-    [[8, 'red'], [6, 'white']].forEach(([seat, side]) => {
-      const st = stateOf(seat, side);
-      if (st && st.alive && st.active_role === '狂信者') {
-        const opt = document.createElement('option');
-        opt.value = seat + ':' + side;
-        opt.textContent = seat + '番・狂信者（' + (side === 'red' ? '赤' : '白') + '）が身代わりする';
-        sel.appendChild(opt);
-      }
-    });
-    // 処刑対象が2人のときだけ、身代わりで助ける対象の選択肢を出す（身代わりは1人分まで）
-    const coverSel = document.getElementById('subCoverSelect');
-    coverSel.innerHTML = '';
-    lastJudge.targets.forEach(t => {
-      const opt = document.createElement('option');
-      opt.value = t.seat;
-      opt.textContent = t.seat + '番（' + names[t.side] + '）を助ける';
-      coverSel.appendChild(opt);
-    });
-    const updateCoverWrap = () => {
-      document.getElementById('subCoverWrap').style.display =
-        (sel.value && lastJudge.targets.length > 1) ? 'block' : 'none';
-    };
-    sel.onchange = updateCoverWrap;
-    updateCoverWrap();
-    execDiv.style.display = 'block';
+    buildExecStepUI();
     // 確認ステップのセリフは自動でポップアップ表示する（確認が済むまで身代わり選択・処刑確定に進めない）
     await showPopup(confirmStepText(), '全員に確認しました');
     const bc = document.getElementById('btnConfirmStep');
     bc.disabled = true; bc.textContent = '確認ステップ済み ✓'; bc.style.background = '#555';
     document.getElementById('execMain').style.display = 'block';
   }
+  renderDayTabs();
 });
 
 // 確認ステップボタン（自動表示の予備。押した場合も使用済み表示にする）
@@ -561,6 +700,7 @@ document.getElementById('btnExec').addEventListener('click', async () => {
   }
   lastJudge = null;
   renderBoard();
+  renderDayTabs();
   // 処刑処理の終了確認（昼フェーズを終了するか）
   document.getElementById('btnToNight').style.display = 'inline-block';
   const goNight2 = await showConfirmPopup('処刑処理を終了します。\n昼フェーズを終了して夜に進みますか？', '昼フェーズを終了します');
@@ -578,6 +718,12 @@ document.getElementById('btnRejudge').addEventListener('click', async () => {
   votesLocked = false;
   setSteppersEnabled(true);
   lastJudge = null;
+  // 保存済みの集計下書きも消す（リロードで集計済み状態が復活しないように）
+  await sb.from('www_vote_results').upsert({
+    game_id: gameId, day: gameDay, nejire: false,
+    execution_seat: null, execution_side: null, execution_seat2: null, execution_side2: null,
+    execution_targets: null, substitute_seat: null, confirmed: false, abstentions: abstainState
+  });
   document.getElementById('judgeResult').innerHTML = '';
   document.getElementById('execStep').style.display = 'none';
   document.getElementById('btnRejudge').style.display = 'none';
