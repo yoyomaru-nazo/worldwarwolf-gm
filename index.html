@@ -1012,7 +1012,21 @@ function heavenSeatSet() {
 // 確認して進む → 天界への移動を指示 → 端末をGMに返してもらう（中央5回タップで次へ）。
 // 案内済みは夜の行動記録に残し、朝の解決の天界ポップアップで二重に出さない
 async function announceHeavenIfFullyDead(seat, sideForRecord) {
-  if (PEACH_SEATS.includes(seat)) return;
+  if (PEACH_SEATS.includes(seat)) {
+    // 桃席の襲撃死：復活する場合も含め、その場で一度天界へ案内する（2026-11-30ユーザー確定）。
+    // 復活した場合は、復活処理ステップで席への呼び戻しを行う
+    await fetchStates();
+    const rp = stateOf(seat, 'peach');
+    if (!rp || rp.alive) return;
+    await recordNightAction(seat, 'peach', 'heaven', null, '天界へ移動');
+    await showPopup(seat + '番が襲撃で死亡しました。\n' + seat + '番のプレイヤーに端末を渡してください。', '渡しました');
+    document.body.classList.add('player-mode');
+    await showPopup('あなたは' + seat + '番席のプレイヤーですか？正しければ、OKを押してください。', 'はい、私です');
+    await showPopup('あなたは何者かに襲撃されました。天界へ移動してください。\n移動したら、端末をGMに返してください。', '確認しました');
+    await waitReturnToGM();
+    document.body.classList.remove('player-mode');
+    return;
+  }
   await fetchStates();
   const rr = stateOf(seat, 'red'), rw = stateOf(seat, 'white');
   if (!rr || !rw || rr.alive || rw.alive) return;
@@ -1436,6 +1450,7 @@ async function showNightStep() {
     if (!row || !row.alive) {
       // 狂信者が死亡していれば身代わりは不成立。7番への襲撃の生死はここで確定する
       await settleWolfAttack(step.side);
+      await announceHeavenIfFullyDead(7, 'peach');  // 7番が死亡した場合は天界へ案内
       const chk = await checkRoleChangeNotice(seat, step.side, 'substitute');
       if (chk.continues && !chk.notified) {
         showRoleChangeHandover(seat, step.side, '狂信者', chk.otherRow, () => recordNightAction(seat, step.side, 'substitute', null, '失敗・役職変化を通知'));
@@ -1469,6 +1484,7 @@ async function showNightStep() {
       nightData.substitutes[step.side] = false;
       await recordNightAction(seat, step.side, 'substitute', 7, 'しない');
       await settleWolfAttack(step.side);  // 7番の生死を即時反映
+      await announceHeavenIfFullyDead(7, 'peach');  // 身代わりなしで7番が死亡した場合は天界へ案内
       nightAdvance();
     };
     return;
@@ -1586,6 +1602,15 @@ async function showNightStep() {
         await recordNightAction(x.seat, 'peach', 'revive', null, x.kind + 'から復活');
       }
       renderBoard();
+      // 復活したプレイヤーは天界にいるので、1人ずつ端末を渡して席へ呼び戻す（2026-11-30ユーザー確定）
+      for (const x of revivers) {
+        await showPopup(x.seat + '番が復活しました。\n' + x.seat + '番のプレイヤーに端末を渡してください。', '渡しました');
+        document.body.classList.add('player-mode');
+        await showPopup('あなたは' + x.seat + '番席のプレイヤーですか？正しければ、OKを押してください。', 'はい、私です');
+        await showPopup('あなたは復活しました。元の席に戻ってください。\n戻ったら、端末をGMに返してください。', '確認しました');
+        await waitReturnToGM();
+        document.body.classList.remove('player-mode');
+      }
       nightAdvance();
     };
     return;
