@@ -54,7 +54,7 @@
 </style>
 </head>
 <body>
-<h1 class="gm-only">WorldWarWolf GM管理（v0.31 通知済みの画面表示）</h1>
+<h1 class="gm-only">WorldWarWolf GM管理（v0.32 模倣犯を殺人鬼として進行）</h1>
 <div id="status" class="gm-only">接続中…</div>
 <div class="gm-only">
   <button class="start" id="btnStart">ゲーム開始（初期データ投入）</button>
@@ -1470,6 +1470,15 @@ async function showNightStep() {
     if (seat7 && seat7.alive) {
       nightData.killerActor = { seat: 7, side: 'peach' };
       nightPanel('next', '<b>殺人鬼の事前確認</b>：殺人鬼（7番）は生きています。このまま襲撃に進みます。');
+      document.getElementById('btnNightNext').onclick = () => nightAdvance();
+      return;
+    }
+    // 模倣犯がすでに誕生している場合は、その模倣犯が殺人鬼として進行する
+    // （2026-11-30ユーザー確定）。別の狂信者を新たに模倣犯にしたり、襲撃なしにしたりしない
+    const mimic = sideStates.find(x => x.active_role === '模倣犯' && x.alive);
+    if (mimic) {
+      nightData.killerActor = { seat: mimic.seat, side: mimic.side };
+      nightPanel('next', '<b>殺人鬼の事前確認</b>：殺人鬼（7番）は死亡していますが、模倣犯（' + mimic.seat + '番）が殺人鬼として進行します。このまま襲撃に進みます。');
       document.getElementById('btnNightNext').onclick = () => nightAdvance();
       return;
     }
