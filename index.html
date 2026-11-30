@@ -55,7 +55,7 @@
 </style>
 </head>
 <body>
-<h1 class="gm-only">WorldWarWolf GM管理（v0.38 テスト期間の仕様変更まとめ）</h1>
+<h1 class="gm-only">WorldWarWolf GM管理（v0.39 二尾への殺人鬼襲撃も人狼と同じ通知に）</h1>
 <div id="status" class="gm-only">接続中…</div>
 <div class="gm-only">
   <button class="start" id="btnStart">ゲーム開始（初期データ投入）</button>
@@ -1180,10 +1180,11 @@ async function showKillerAttackCheckGM(target) {
   await announceHeavenIfFullyDead(target, 'peach');
   // 殺人鬼が人狼を襲撃した場合は、当事者のプレイヤーにも通知する（2026-11-30ユーザー指定）：
   // 殺人鬼には襲撃の失敗を、襲撃された人狼には襲撃されたことを伝える。
-  // 相方サイド（狂人側）の生死は問わない。人狼側が既に死亡している席は対象外
-  if (target === 9 || target === 13) {
+  // 相方サイド（狂人側）の生死は問わない。人狼側が既に死亡している席は対象外。
+  // 二尾の人狼（2番）への襲撃も普通の人狼とまったく同じ通知にし、差分が分からないようにする（2026-11-30ユーザー確定）
+  if (target === 2 || target === 9 || target === 13) {
     await fetchStates();
-    const wolfSide = target === 13 ? 'red' : 'white';
+    const wolfSide = target === 2 ? 'peach' : (target === 13 ? 'red' : 'white');
     const wolfRow = stateOf(target, wolfSide);
     const actor = nightData.killerActor;
     if (wolfRow && wolfRow.alive && actor) {
