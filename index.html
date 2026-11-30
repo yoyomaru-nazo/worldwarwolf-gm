@@ -1018,6 +1018,9 @@ async function announceHeavenIfFullyDead(seat, sideForRecord) {
     await fetchStates();
     const rp = stateOf(seat, 'peach');
     if (!rp || rp.alive) return;
+    // 今夜すでに天界案内済みの席は二重に案内しない
+    const { data: hv } = await sb.from('www_night_actions').select('id').eq('game_id', gameId).eq('day', gameDay).eq('actor_seat', seat).eq('action_type', 'heaven').limit(1);
+    if (hv && hv.length) return;
     await recordNightAction(seat, 'peach', 'heaven', null, '天界へ移動');
     await showPopup(seat + '番が襲撃で死亡しました。\n' + seat + '番のプレイヤーに端末を渡してください。', '渡しました');
     document.body.classList.add('player-mode');
@@ -1450,7 +1453,8 @@ async function showNightStep() {
     if (!row || !row.alive) {
       // 狂信者が死亡していれば身代わりは不成立。7番への襲撃の生死はここで確定する
       await settleWolfAttack(step.side);
-      await announceHeavenIfFullyDead(7, 'peach');  // 7番が死亡した場合は天界へ案内
+      // 7番への襲撃だった場合だけ7番の天界案内を行う（他の対象の襲撃で誤って発動させない）
+      if (nightData.wolfAttacks[step.side] === 7) await announceHeavenIfFullyDead(7, 'peach');
       const chk = await checkRoleChangeNotice(seat, step.side, 'substitute');
       if (chk.continues && !chk.notified) {
         showRoleChangeHandover(seat, step.side, '狂信者', chk.otherRow, () => recordNightAction(seat, step.side, 'substitute', null, '失敗・役職変化を通知'));
