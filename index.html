@@ -31,7 +31,7 @@
   #judgeResult { margin-top: 12px; font-size: 16px; line-height: 1.7; }
   .line { font-size: 18px; font-weight: bold; margin: 12px 0; }
   /* GM用ポップアップ（セリフ・アナウンスの見落とし防止。チェック＋OKで閉じる） */
-  #popupOverlay { display: none; position: fixed; inset: 0; background: rgba(0,0,0,0.75); z-index: 100; align-items: center; justify-content: center; }
+  #popupOverlay { display: none; position: fixed; inset: 0; background: #000; z-index: 100; align-items: center; justify-content: center; }
   /* 端末返却オーバーレイ：プレイヤーに「GMに返してください」と表示し、GMが中央を5回タップすると次へ進む */
   #returnOverlay { display: none; position: fixed; inset: 0; background: rgba(0,0,0,0.92); z-index: 90; align-items: center; justify-content: center; }
   #returnBox { font-size: 22px; font-weight: bold; text-align: center; padding: 48px 32px; border: 2px solid #666; border-radius: 12px; background: #1e1e1e; max-width: 84vw; }
@@ -41,6 +41,7 @@
   #popupOk { font-size: 17px; padding: 10px 28px; background: #1565c0; color: #fff; }
   #popupOk:disabled { background: #555; color: #999; cursor: not-allowed; }
   #popupCancel { font-size: 17px; padding: 10px 20px; background: #444; color: #eee; display: none; }
+  .popupBtnRow { display: flex; justify-content: flex-end; gap: 10px; }
   .stepper button:disabled { background: #222; color: #666; cursor: not-allowed; }
   /* 日ごとの記録タブ */
   #dayTabs { margin: 8px 0; }
@@ -54,7 +55,7 @@
 </style>
 </head>
 <body>
-<h1 class="gm-only">WorldWarWolf GM管理（v0.32 模倣犯を殺人鬼として進行）</h1>
+<h1 class="gm-only">WorldWarWolf GM管理（v0.38 テスト期間の仕様変更まとめ）</h1>
 <div id="status" class="gm-only">接続中…</div>
 <div class="gm-only">
   <button class="start" id="btnStart">ゲーム開始（初期データ投入）</button>
@@ -62,7 +63,7 @@
 </div>
 <table class="gm-only">
   <thead>
-    <tr><th>席</th><th>赤サイド</th><th>白サイド</th><th>桃</th><th>席に残っているか</th></tr>
+    <tr><th>席</th><th>赤サイド</th><th>白サイド</th><th>席に残っているか</th></tr>
   </thead>
   <tbody id="board"></tbody>
 </table>
@@ -86,15 +87,10 @@
   <div id="execStep" style="display:none">
     <button class="judge" id="btnConfirmStep">確認ステップを開く（GMのセリフ）</button>
     <div id="execMain" style="display:none">
-      <div>
-        身代わり宣言（狂信者）：
-        <select id="substituteSelect">
-          <option value="">なし</option>
-        </select>
-      </div>
-      <div id="subCoverWrap" style="display:none">
-        身代わりで助ける対象（身代わりは1人分まで）：
-        <select id="subCoverSelect"></select>
+      <div id="subDeclWrap"></div>
+      <div id="subTieWrap" style="display:none">
+        同じ対象への宣言が重なっています。どちらが身代わりになりますか：
+        <select id="subTieSelect"></select>
       </div>
       <button class="exec" id="btnExec">処刑を確定する</button>
     </div>
@@ -136,8 +132,7 @@
   <div id="popupBox">
     <div id="popupText"></div>
     <label id="popupCheckWrap"><input type="checkbox" id="popupCheck"> <span id="popupCheckLabel">確認しました</span></label>
-    <button id="popupOk" disabled>OK</button>
-    <button id="popupCancel">キャンセル</button>
+    <div class="popupBtnRow"><button id="popupCancel">キャンセル</button><button id="popupOk" disabled>OK</button></div>
   </div>
 </div>
 
@@ -247,7 +242,7 @@ async function renderBoard() {
     const cell = (row, cls) => row ? '<span class="' + cls + (row.alive ? '' : ' dead') + '">' + row.active_role + (row.alive ? '' : '（死亡）') + '</span>' : '―';
     const seated = Object.values(s).some(r => r.alive) ? '残っている' : '天界';
     const tr = document.createElement('tr');
-    tr.innerHTML = '<td>' + seat + '</td><td>' + cell(s.red, 'red') + '</td><td>' + cell(s.white, 'white') + '</td><td>' + cell(s.peach, 'peach') + '</td><td>' + seated + '</td>';
+    tr.innerHTML = '<td>' + seat + '</td>' + (s.peach ? '<td colspan="2">' + cell(s.peach, 'peach') + '</td>' : '<td>' + cell(s.red, 'red') + '</td><td>' + cell(s.white, 'white') + '</td>') + '<td>' + seated + '</td>';
     tbody.appendChild(tr);
   }
 }
@@ -457,32 +452,59 @@ function buildExecStepUI() {
   div.innerHTML = '判定：' + (lastJudge.nejire ? '<b>ねじれ発生</b>・' : '') +
     '処刑対象は ' + lastJudge.targets.map(t => '<b>' + t.seat + '番（' + names[t.side] + '）</b>').join('、') + ' です。処刑の前に確認ステップを行ってください。' +
     '<div class="small">判定理由：' + lastJudge.reason + '</div>';
-  // 身代わり候補：生存している狂信者（赤8番・白6番）
-  const sel = document.getElementById('substituteSelect');
-  sel.innerHTML = '<option value="">なし</option>';
+  // 身代わり宣言：狂信者ごとに、助ける対象（処刑対象のみ）を選ぶ。2人とも宣言できる（2026-11-30ユーザー指定）。
+  // 宣言できるのは、そのサイドで生存している狂信者だけ（赤8番・白6番）
+  const declWrap = document.getElementById('subDeclWrap');
+  declWrap.innerHTML = '';
+  const declSels = [];
   [[8, 'red'], [6, 'white']].forEach(([seat, side]) => {
     const row = stateOf(seat, side);
-    if (row && row.alive) {
+    if (!row || !row.alive || row.active_role !== '狂信者') return;
+    const divRow = document.createElement('div');
+    const sel = document.createElement('select');
+    sel.id = 'subDecl_' + side;
+    const none = document.createElement('option');
+    none.value = ''; none.textContent = '宣言しない';
+    sel.appendChild(none);
+    lastJudge.targets.forEach(t => {
       const opt = document.createElement('option');
-      opt.value = seat + ':' + side;
-      opt.textContent = seat + '番（' + (side === 'red' ? '赤' : '白') + 'の狂信者）';
+      opt.value = t.seat + ':' + t.side;
+      opt.textContent = t.seat + '番（' + names[t.side] + '）を助ける';
       sel.appendChild(opt);
+    });
+    divRow.appendChild(document.createTextNode((side === 'red' ? '赤' : '白') + 'の狂信者（' + seat + '番）の身代わり宣言：'));
+    divRow.appendChild(sel);
+    declWrap.appendChild(divRow);
+    declSels.push(sel);
+  });
+  if (!declSels.length) declWrap.innerHTML = '<div>身代わり宣言できる狂信者はいません。</div>';
+  // 同じ対象（桃のみ両方の色が合う）に宣言が重なったら、GMがその場で身代わりを選ぶ（2026-11-30ユーザー指定）
+  const tieWrap = document.getElementById('subTieWrap');
+  const tieSel = document.getElementById('subTieSelect');
+  const refreshTie = () => {
+    const vals = declSels.map(s => s.value).filter(v => v);
+    let tieTarget = null;
+    if (vals.length === 2 && vals[0] === vals[1]) {
+      const t = lastJudge.targets.find(x => (x.seat + ':' + x.side) === vals[0]);
+      if (t && t.side === 'peach') tieTarget = t;
     }
-  });
-  // カバー先候補：身代わりになれるのは処刑対象になっている人だけ（2026-11-29ユーザー確定）。
-  // 処刑対象が1人だけなら選ぶ必要はないので、カバー先の選択欄自体を出さない
-  const coverSel = document.getElementById('subCoverSelect');
-  coverSel.innerHTML = '';
-  lastJudge.targets.forEach(t => {
-    const opt = document.createElement('option');
-    opt.value = t.seat + ':' + t.side;
-    opt.textContent = t.seat + '番（' + names[t.side] + '）';
-    coverSel.appendChild(opt);
-  });
-  const coverWrap = document.getElementById('subCoverWrap');
-  const updateCoverWrap = () => { coverWrap.style.display = (sel.value && lastJudge.targets.length > 1) ? 'block' : 'none'; };
-  sel.onchange = updateCoverWrap;
-  updateCoverWrap();
+    if (tieTarget) {
+      tieSel.innerHTML = '';
+      [[8, 'red'], [6, 'white']].forEach(([seat, side]) => {
+        const row = stateOf(seat, side);
+        if (!row || !row.alive || row.active_role !== '狂信者') return;
+        const opt = document.createElement('option');
+        opt.value = seat + ':' + side;
+        opt.textContent = seat + '番（' + (side === 'red' ? '赤' : '白') + 'の狂信者）';
+        tieSel.appendChild(opt);
+      });
+      tieWrap.style.display = 'block';
+    } else {
+      tieWrap.style.display = 'none';
+    }
+  };
+  declSels.forEach(s => { s.onchange = refreshTie; });
+  refreshTie();
   execDiv.style.display = 'block';
   // 確認ステップは未実施の状態に戻す（実施済みの場合は呼び出し側で済み表示にする）
   const bc = document.getElementById('btnConfirmStep');
@@ -540,7 +562,7 @@ async function renderDayHistory(day) {
     html += '<h3>判定・処刑</h3><div>' +
       (vr.nejire ? 'ねじれ発生。' : '') +
       (targets.length ? '処刑対象：' + targets.map(t => t.seat + '番（' + sideJa[t.side] + '）').join('、') : '処刑なし') +
-      (vr.substitute_seat ? '／身代わり：' + vr.substitute_seat + '番' : '') +
+      (vr.substitute_seat ? '／身代わり：' + vr.substitute_seat + '番' : '') + (vr.substitute_seat2 ? '・' + vr.substitute_seat2 + '番' : '') +
       (vr.confirmed ? '' : '（処刑は未確定）') + '</div>';
   }
   if (acts.length) {
@@ -656,40 +678,48 @@ document.getElementById('btnConfirmStep').addEventListener('click', async () => 
 
 document.getElementById('btnExec').addEventListener('click', async () => {
   if (!lastJudge || lastJudge.targets.length === 0) return;
-  const subVal = document.getElementById('substituteSelect').value;
-  let substituteSeat = null;
-  let uncovered = [];  // 身代わりで助からなかった処刑対象
-  let subFailed = false;  // 色違いの身代わり宣言（受け付けるが不成立になる）
-  if (subVal) {
-    const [seat, side] = subVal.split(':');
-    substituteSeat = +seat;
-    const coveredTarget = lastJudge.targets.length > 1
-      ? (lastJudge.targets.find(t => (t.seat + ':' + t.side) === document.getElementById('subCoverSelect').value) || lastJudge.targets[0])
-      : lastJudge.targets[0];
-    // 身代わりは同じ色の対象にだけ成立する（桃の対象には赤白どちらの狂信者でも成立）。
-    // 色違いの宣言は受け付けるが不成立：狂信者は死なず、処刑はそのまま実行される
-    const colorMatch = coveredTarget.side === 'peach' || coveredTarget.side === side;
-    if (colorMatch) {
-      // 身代わりした狂信者はそのサイドだけ死亡する。身代わりは1人分まで：
-      // 処刑対象が2人の場合は、選んだ1人だけが助かり、もう1人は処刑される
-      await sb.from('www_side_states').update({ alive: false }).eq('game_id', gameId).eq('seat', substituteSeat).eq('side', side);
-      for (const t of lastJudge.targets) {
-        if (t.seat !== coveredTarget.seat) {
-          uncovered.push(t);
-          await sb.from('www_side_states').update({ alive: false }).eq('game_id', gameId).eq('seat', t.seat).eq('side', t.side);
-        }
-      }
-    } else {
-      subFailed = true;
-      for (const t of lastJudge.targets) {
-        await sb.from('www_side_states').update({ alive: false }).eq('game_id', gameId).eq('seat', t.seat).eq('side', t.side);
-      }
+  // 身代わり宣言を狂信者ごとに集める（2人とも宣言できる。2026-11-30ユーザー指定）
+  const decls = [];
+  [[8, 'red'], [6, 'white']].forEach(([seat, side]) => {
+    const el = document.getElementById('subDecl_' + side);
+    if (el && el.value) {
+      const t = lastJudge.targets.find(x => (x.seat + ':' + x.side) === el.value);
+      if (t) decls.push({ fanSeat: seat, fanSide: side, target: t });
     }
-  } else {
-    for (const t of lastJudge.targets) {
+  });
+  // 対象ごとに成立する宣言を決める。身代わりは同じ色の対象にだけ成立する（桃の対象には赤白どちらでも成立）。
+  // 色違いの宣言は受け付けるが不成立。同じ対象に成立候補が2つ重なった場合は、GMがその場で選んだ方が身代わりになり、もう一方は不成立
+  const applied = [];  // 成立した身代わり [{fanSeat, fanSide, target}]
+  let subFailed = false;  // 不成立の宣言があったか
+  const byTarget = {};
+  decls.forEach(d => { const k = d.target.seat + ':' + d.target.side; (byTarget[k] = byTarget[k] || []).push(d); });
+  for (const k of Object.keys(byTarget)) {
+    const group = byTarget[k];
+    const target = group[0].target;
+    const matching = group.filter(d => target.side === 'peach' || target.side === d.fanSide);
+    if (group.length > matching.length) subFailed = true;
+    if (!matching.length) continue;
+    let winner = matching[0];
+    if (matching.length > 1) {
+      const tieEl = document.getElementById('subTieSelect');
+      winner = matching.find(d => (d.fanSeat + ':' + d.fanSide) === (tieEl ? tieEl.value : '')) || matching[0];
+      subFailed = true;  // 選ばれなかった方の宣言は不成立
+    }
+    applied.push(winner);
+  }
+  // 反映：身代わりした狂信者はそのサイドだけ死亡し、対象は助かる。助からなかった処刑対象は処刑される
+  const coveredKeys = new Set(applied.map(a => a.target.seat + ':' + a.target.side));
+  const uncovered = [];  // 身代わりで助からなかった処刑対象
+  for (const a of applied) {
+    await sb.from('www_side_states').update({ alive: false }).eq('game_id', gameId).eq('seat', a.fanSeat).eq('side', a.fanSide);
+  }
+  for (const t of lastJudge.targets) {
+    if (!coveredKeys.has(t.seat + ':' + t.side)) {
+      uncovered.push(t);
       await sb.from('www_side_states').update({ alive: false }).eq('game_id', gameId).eq('seat', t.seat).eq('side', t.side);
     }
   }
+  const subSeats = applied.map(a => a.fanSeat);
   const main = lastJudge.targets[0];
   const second = lastJudge.targets[1] || null;  // 処刑対象が2人の場合は2人目も記録する（呼び戻し・霊媒で使う）
   await sb.from('www_vote_results').upsert({
@@ -697,16 +727,18 @@ document.getElementById('btnExec').addEventListener('click', async () => {
     execution_seat: main.seat, execution_side: main.side,
     execution_seat2: second ? second.seat : null, execution_side2: second ? second.side : null,
     execution_targets: lastJudge.targets,
-    substitute_seat: substituteSeat, confirmed: true, abstentions: abstainState
+    substitute_seat: subSeats[0] != null ? subSeats[0] : null,
+    substitute_seat2: subSeats[1] != null ? subSeats[1] : null,
+    confirmed: true, abstentions: abstainState
   });
   document.getElementById('execStep').style.display = 'none';
   // 処刑結果のポップアップ（処刑確定のアナウンスには夜への導入文を続ける）
   const NIGHT_INTRO = 'それでは皆さん、目を閉じてください。夜がやってきます。';
   if (subFailed) {
     await showPopup(announce('あなたにはそんな度胸がなかったみたいです。'), 'アナウンスしました');
-    await showPopup(announce(lastJudge.targets.map(t => t.seat + '番さん').join('、') + 'が処刑されました。' + NIGHT_INTRO), 'アナウンスしました');
-  } else if (substituteSeat) {
-    await showPopup(announce(substituteSeat + '番さんが身代わりで処刑されました。' + (uncovered.length ? uncovered.map(t => t.seat + '番さん').join('、') + 'が処刑されました。' : '') + NIGHT_INTRO), 'アナウンスしました');
+  }
+  if (applied.length) {
+    await showPopup(announce(subSeats.map(s => s + '番さん').join('、') + 'が身代わりで処刑されました。' + (uncovered.length ? uncovered.map(t => t.seat + '番さん').join('、') + 'が処刑されました。' : '') + NIGHT_INTRO), 'アナウンスしました');
   } else {
     await showPopup(announce(lastJudge.targets.map(t => t.seat + '番さん').join('、') + 'が処刑されました。' + NIGHT_INTRO), 'アナウンスしました');
   }
@@ -939,7 +971,7 @@ function showRoleChangeHandover(seat, side, roleName, otherRow, onNotified, onDo
     await showPopup('あなたは' + seat + '番席のプレイヤーですか？正しければ、OKを押してください。', 'はい、私です');
     // プレイヤーは赤白2つのサイドがあることを知らないため、通知ではサイドや死亡に触れず、
     // 能力を失ったことと新しい役職だけを伝える（2026-11-29ユーザー確定）
-    await showPopup('あなたは能力を失いました。新しい役職は' + otherRow.active_role + 'です。', '確認しました');
+    await showPopup('あなたは能力を失いました。新しい役職は【' + otherRow.active_role + '】です。\n※この画面をGMに見せてください。', '新しい役職の説明を確認しました');
     // 「通知済み」の記録は、本人が実際に通知を確認したこの時点で初めて付ける。
     // パネル表示時点で付けると、途中でリロードされた場合に通知が飛んでしまう
     if (onNotified) await onNotified();
@@ -971,7 +1003,7 @@ async function initNight() {
     if (a.action_type === 'guard' && a.target_seat != null) nightData.guards[a.actor_side] = a.target_seat;
     if (a.action_type === 'attack' && a.target_seat != null && (a.actor_side === 'red' || a.actor_side === 'white')) nightData.wolfAttacks[a.actor_side] = a.target_seat;
     if (a.action_type === 'substitute') nightData.substitutes[a.actor_side] = (a.result === 'する');
-    if (a.action_type === 'killer_attack') nightData.killerAttack = a.target_seat;
+    if (a.action_type === 'killer_attack' && a.target_seat != null) nightData.killerAttack = a.target_seat;
   });
   const mimic = sideStates.find(x => x.active_role === '模倣犯');
   nightData.killerActor = mimic ? { seat: mimic.seat, side: mimic.side } : { seat: 7, side: 'peach' };
@@ -1146,6 +1178,30 @@ async function showKillerAttackCheckGM(target) {
   await showPopup(head + verdict, '確認しました');
   // 両サイドとも死亡した場合は、その時点で天界移動を案内する
   await announceHeavenIfFullyDead(target, 'peach');
+  // 殺人鬼が人狼を襲撃した場合は、当事者のプレイヤーにも通知する（2026-11-30ユーザー指定）：
+  // 殺人鬼には襲撃の失敗を、襲撃された人狼には襲撃されたことを伝える。
+  // 相方サイド（狂人側）の生死は問わない。人狼側が既に死亡している席は対象外
+  if (target === 9 || target === 13) {
+    await fetchStates();
+    const wolfSide = target === 13 ? 'red' : 'white';
+    const wolfRow = stateOf(target, wolfSide);
+    const actor = nightData.killerActor;
+    if (wolfRow && wolfRow.alive && actor) {
+      await showPopup('殺人鬼のプレイヤーに、襲撃が失敗したことを伝えます。\n' + actor.seat + '番のプレイヤーに端末を渡してください。', '渡しました');
+      document.body.classList.add('player-mode');
+      await showPopup('あなたは' + actor.seat + '番席のプレイヤーですか？正しければ、OKを押してください。', 'はい、私です');
+      await showPopup('あなたが襲撃した相手は人狼でした。襲撃は失敗しました。', '確認しました');
+      await recordNightAction(actor.seat, actor.side, 'killer_attack', null, '人狼への襲撃失敗を通知');
+      await waitReturnToGM();
+      document.body.classList.remove('player-mode');
+      await showPopup('襲撃された' + target + '番のプレイヤーに、襲撃されたことを伝えます。\n' + target + '番のプレイヤーに端末を渡してください。', '渡しました');
+      document.body.classList.add('player-mode');
+      await showPopup('あなたは' + target + '番席のプレイヤーですか？正しければ、OKを押してください。', 'はい、私です');
+      await showPopup('あなたは何者かに襲撃されました。', '確認しました');
+      await waitReturnToGM();
+      document.body.classList.remove('player-mode');
+    }
+  }
 }
 
 function humanOrNot(seat, side) {
@@ -1182,13 +1238,14 @@ async function showNightStep() {
           if (o && o.alive && !recalls.includes(rec.seat)) { recalls.push(rec.seat); recallDetails.push({ seat: rec.seat, deadSide: rec.side }); }
         }
       }
-      // 身代わりの狂信者：身代わりしたサイドで死亡し、もう片方で生きていれば呼び戻す
-      if (vr.substitute_seat) {
-        const fanRow = sideStates.find(x => x.seat === vr.substitute_seat && x.active_role === '狂信者');
+      // 身代わりの狂信者：身代わりしたサイドで死亡し、もう片方で生きていれば呼び戻す（2人分まで）
+      for (const subSeat of [vr.substitute_seat, vr.substitute_seat2]) {
+        if (!subSeat) continue;
+        const fanRow = sideStates.find(x => x.seat === subSeat && x.active_role === '狂信者');
         if (fanRow && !fanRow.alive) {
           const other = fanRow.side === 'red' ? 'white' : 'red';
-          const o = stateOf(vr.substitute_seat, other);
-          if (o && o.alive && !recalls.includes(vr.substitute_seat)) { recalls.push(vr.substitute_seat); recallDetails.push({ seat: vr.substitute_seat, deadSide: fanRow.side }); }
+          const o = stateOf(subSeat, other);
+          if (o && o.alive && !recalls.includes(subSeat)) { recalls.push(subSeat); recallDetails.push({ seat: subSeat, deadSide: fanRow.side }); }
         }
       }
     }
@@ -1252,11 +1309,19 @@ async function showNightStep() {
     }
     nightPanel('hand', '<b>' + sideName + '・占い師（' + seat + '番）</b>の占いです。' + seat + '番のプレイヤーに端末を渡してください。');
     document.getElementById('btnHandOver').onclick = () => {
+      // 占い師は自分を占うことはできない（2026-11-30ユーザー指摘）ので、本人を候補から外す
       showPlayerSelect(seat, null, async (target) => {
+        // 占う側のサイドで死亡している人を占った場合は失敗（結果は出ない。2026-11-30ユーザー指摘）
+        const tRow = stateOf(target, PEACH_SEATS.includes(target) ? 'peach' : step.side);
+        if (tRow && !tRow.alive) {
+          await recordNightAction(seat, step.side, 'divine', target, '失敗');
+          await showPopup('あなたの行動は失敗しました。', '確認しました');
+          return;
+        }
         const result = humanOrNot(target, step.side);
         await recordNightAction(seat, step.side, 'divine', target, result);
-        await showPopup(target + '番は「' + result + '」です。', '確認しました');
-      });
+        await showPopup(target + '番は“' + result + '”です。', '確認しました');
+      }, null, [seat]);
     };
     return;
   }
@@ -1284,9 +1349,10 @@ async function showNightStep() {
     let readSeat = null;
     if (vr && vr.execution_seat) {
       const diedOn = [];
-      if (vr.substitute_seat) {
-        const fanRow = sideStates.find(x => x.seat === vr.substitute_seat && x.active_role === '狂信者');
-        if (fanRow && !fanRow.alive) diedOn.push({ seat: vr.substitute_seat, side: fanRow.side });
+      for (const subSeat of [vr.substitute_seat, vr.substitute_seat2]) {
+        if (!subSeat) continue;
+        const fanRow = sideStates.find(x => x.seat === subSeat && x.active_role === '狂信者');
+        if (fanRow && !fanRow.alive) diedOn.push({ seat: subSeat, side: fanRow.side });
       }
       for (const t of execTargetsOf(vr)) {
         const tRow = stateOf(t.seat, t.side);
@@ -1306,7 +1372,7 @@ async function showNightStep() {
       if (readSeat) {
         const result = humanOrNot(readSeat, step.side);
         await recordNightAction(seat, step.side, 'medium', readSeat, result);
-        await showPopup('処刑された' + readSeat + '番さんは、' + result + 'でした。', '確認しました');
+        await showPopup('処刑された' + readSeat + '番さんは、“' + result + '”でした。', '確認しました');
       } else {
         await recordNightAction(seat, step.side, 'medium', null, '失敗');
         await showPopup('あなたの行動は失敗しました。', '確認しました');
@@ -1377,7 +1443,7 @@ async function showNightStep() {
     let situation;
     let repSeat;
     if (nibiAlive && wolfAlive) {
-      situation = '二尾の人狼（2番）と同サイドの人狼（' + wolfSeat + '番）の両方が生存しています。同時に襲撃を処理します。二尾の人狼だけではなく、普通の人狼も残っています。';
+      situation = '二尾の人狼（2番）と人狼（' + wolfSeat + '番）が生存しています。GMは2人とも起こしてください。';
       repSeat = 2;
     } else if (nibiAlive) {
       situation = '同サイドの人狼（' + wolfSeat + '番）は死亡しています。二尾の人狼のみの襲撃です。';
