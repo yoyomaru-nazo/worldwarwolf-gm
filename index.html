@@ -1592,6 +1592,17 @@ async function showNightStep() {
         revivers.push({ seat: 2, kind: '処刑' });
       }
     }
+    // 昼の投票で処刑された宇宙人：相方の宇宙人が夜開始時点で生存していれば復活（2026-11-30ユーザー確定）
+    if (vr) {
+      for (const pair of [[5, 14], [14, 5]]) {
+        const alien = pair[0], partner = pair[1];
+        if (!execTargetsOf(vr).some(t => t.seat === alien && t.side === 'peach')) continue;
+        const curA = stateOf(alien, 'peach');
+        if (curA && !curA.alive && !revivers.some(x => x.seat === alien) && snapshotAlive(partner, 'peach')) {
+          revivers.push({ seat: alien, kind: '処刑' });
+        }
+      }
+    }
     if (!revivers.length) {
       nightPanel('next', '<b>復活処理</b>：今夜、復活する人はいません。');
       document.getElementById('btnNightNext').onclick = () => nightAdvance();
@@ -1750,6 +1761,16 @@ async function resolveNight() {
       const cur = stateOf(2, 'peach');
       const partnerAlive = [before['13:red'], before['9:white']].some(r => r && r.alive);
       if (cur && !cur.alive && partnerAlive && !revived.includes(2)) revivedExec.push(2);
+    }
+    // 処刑された宇宙人も、相方が夜開始時点で生存していれば復活する（2026-11-30ユーザー確定）
+    if (vrExec) {
+      for (const pair of [[5, 14], [14, 5]]) {
+        const alien = pair[0], partner = pair[1];
+        if (!execTargetsOf(vrExec).some(t => t.seat === alien && t.side === 'peach')) continue;
+        const curA = stateOf(alien, 'peach');
+        const partnerAliveA = !!(before[partner + ':peach'] && before[partner + ':peach'].alive);
+        if (curA && !curA.alive && partnerAliveA && !revived.includes(alien)) revivedExec.push(alien);
+      }
     }
   }
   // 復活の反映（夜の間は死亡表示、朝に復活）
