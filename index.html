@@ -1784,6 +1784,7 @@ async function resolveNight() {
 // 人狼陣営の勝利条件：それ以外の生存者が人狼陣営の生存者以下。村人陣営：人狼・二尾が全滅。
 // どちらかの条件が満たされたとき、殺人鬼（または模倣犯）が生存していれば殺人鬼陣営の勝利
 function judgeVictoryFromRows(rows) {
+  if (!rows || !rows.length) return null;
   const WOLF_ROLES = ['人狼', '二尾の人狼'];
   let wolf = 0, total = 0, killerAlive = false;
   for (let seat = 1; seat <= 14; seat++) {
@@ -1793,6 +1794,8 @@ function judgeVictoryFromRows(rows) {
     if (aliveRows.some(x => WOLF_ROLES.includes(x.active_role || x.role))) wolf++;
     if (aliveRows.some(x => ['殺人鬼', '模倣犯'].includes(x.active_role || x.role))) killerAlive = true;
   }
+  // 生存0人（全員死亡）は引き分け（2026-11-30 ユーザー確定）
+  if (total === 0) return { winner: '引き分け', draw: true, wolf: 0, total: 0, killerAlive: false };
   let baseWinner = null;
   if (total > 0 && wolf === 0) baseWinner = '村人陣営';
   else if (wolf > 0 && total - wolf <= wolf) baseWinner = '人狼陣営';
@@ -1808,6 +1811,11 @@ async function checkVictory() {
   if (prev && prev.length) return;
   const v = judgeVictoryFromRows(sideStates);
   if (!v) return;
+  if (v.draw) {
+    await recordNightAction(1, 'red', 'victory', null, '引き分け');
+    await showPopup('勝敗が決まりました。\n全員が死亡したため、引き分けです。', '確認しました');
+    return;
+  }
   await recordNightAction(1, 'red', 'victory', null, v.winner + 'の勝利');
   await showPopup('勝敗が決まりました。\n' + v.winner + 'の勝利です。\n（生存' + v.total + '人：人狼陣営' + v.wolf + '人／それ以外' + (v.total - v.wolf) + '人' + (v.killerAlive ? '／殺人鬼が生存しています' : '') + '）', '確認しました');
 }
