@@ -917,9 +917,13 @@ async function settleWolfAttack(side) {
 // 殺人鬼の襲撃の生死を確定させる（両サイド分。人狼席は殺せない）
 async function settleKillerAttack() {
   const ka = nightData.killerAttack;
-  if (ka == null || [2, 9, 13].includes(ka)) return;
+  if (ka == null || ka === 2) return;  // 二尾の人狼（桃）は殺害できない
   if (PEACH_SEATS.includes(ka)) {
     if (nightData.guards.red !== ka && nightData.guards.white !== ka) await applyKillNow(ka, 'peach');
+  } else if (ka === 9 || ka === 13) {
+    // 人狼のサイドは殺せないが、もう片方（狂人）のサイドは死亡する（2026-11-30ユーザー確定）
+    const other = ka === 13 ? 'white' : 'red';
+    if (nightData.guards[other] !== ka) await applyKillNow(ka, other);
   } else {
     if (nightData.guards.red !== ka) await applyKillNow(ka, 'red');
     if (nightData.guards.white !== ka) await applyKillNow(ka, 'white');
@@ -1107,8 +1111,13 @@ async function showKillerAttackCheckGM(target) {
   const gr = nightData.guards.red, gw = nightData.guards.white;
   const head = '襲撃の確認（GM用）\n殺人鬼の襲撃対象：' + target + '番\n赤サイドの騎士の護衛先：' + (gr == null ? 'なし' : gr + '番') + '／白サイドの騎士の護衛先：' + (gw == null ? 'なし' : gw + '番') + '\n';
   let verdict;
-  if ([2, 9, 13].includes(target)) {
-    verdict = '→ 対象は人狼のため、殺人鬼では殺害できません。' + target + '番は生存します。';
+  if (target === 2) {
+    verdict = '→ 対象は二尾の人狼のため、殺人鬼では殺害できません。' + target + '番は生存します。';
+  } else if (target === 9 || target === 13) {
+    const wolfSide = target === 13 ? 'red' : 'white';
+    const otherSide = target === 13 ? 'white' : 'red';
+    const og = otherSide === 'red' ? gr : gw;
+    verdict = '→ ' + SIDE_NAME[wolfSide] + 'の人狼は殺害できません（生存します）。' + SIDE_NAME[otherSide] + 'は' + (og === target ? '護衛が成功して生存' : '護衛なしで死亡') + 'します。';
   } else if (PEACH_SEATS.includes(target)) {
     verdict = (gr === target || gw === target)
       ? '→ 騎士の護衛が成功しています。' + target + '番（桃）は生存します。'
@@ -1636,11 +1645,14 @@ async function resolveNight() {
       } else addCand(atk, 'peach', '人狼の襲撃', false);
     } else addCand(atk, side, '人狼の襲撃', false);
   }
-  // 殺人鬼（模倣犯含む）の襲撃：両サイドに効く。人狼・二尾の人狼は殺せない。護衛された側は助かる
+  // 殺人鬼（模倣犯含む）の襲撃：両サイドに効く。二尾は殺せない。人狼は人狼のサイドだけ殺せない（狂人のサイドは死ぬ）。護衛された側は助かる
   const ka = nightData.killerAttack;
-  if (ka != null && ![2, 9, 13].includes(ka)) {
+  if (ka != null && ka !== 2) {
     if (PEACH_SEATS.includes(ka)) {
       if (nightData.guards.red !== ka && nightData.guards.white !== ka) addCand(ka, 'peach', '殺人鬼の襲撃', false);
+    } else if (ka === 9 || ka === 13) {
+      const other = ka === 13 ? 'white' : 'red';
+      if (nightData.guards[other] !== ka) addCand(ka, other, '殺人鬼の襲撃', false);
     } else {
       if (nightData.guards.red !== ka) addCand(ka, 'red', '殺人鬼の襲撃', false);
       if (nightData.guards.white !== ka) addCand(ka, 'white', '殺人鬼の襲撃', false);
