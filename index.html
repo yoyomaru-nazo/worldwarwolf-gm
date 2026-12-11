@@ -55,7 +55,7 @@
 </style>
 </head>
 <body>
-<h1 class="gm-only">WorldWarWolf GM管理（v0.39 二尾への殺人鬼襲撃も人狼と同じ通知に）</h1>
+<h1 class="gm-only">WorldWarWolf GM管理（v0.40 襲撃による片サイド死亡時の役職変化通知）</h1>
 <div id="status" class="gm-only">接続中…</div>
 <div class="gm-only">
   <button class="start" id="btnStart">ゲーム開始（初期データ投入）</button>
@@ -922,44 +922,51 @@ function wouldRevive(seat) {
 async function applyKillNow(seat, side) {
   await fetchStates();
   const r = stateOf(seat, side);
-  if (!r || !r.alive) return;
+  if (!r || !r.alive) return null;
   if (wouldRevive(seat)) {
     await sb.from('www_side_states').update({ alive: false, pending_revive: true }).eq('game_id', gameId).eq('seat', seat).eq('side', side);
   } else {
     await sb.from('www_side_states').update({ alive: false }).eq('game_id', gameId).eq('seat', seat).eq('side', side);
   }
   renderBoard();
+  return { seat, side };  // この呼び出しで新たに死亡した行（役職変化通知の判定に使う）
 }
 // そのサイドの人狼襲撃の生死を確定させる（護衛されていれば助かる。7番への襲撃は身代わり確定後に呼ぶ）
+// 戻り値：この呼び出しで新たに死亡した行 [{seat, side}]（すでに死亡していた行は含まない）
 async function settleWolfAttack(side) {
+  const kills = [];
   const atk = nightData.wolfAttacks[side];
-  if (atk == null) return;
-  if (nightData.guards[side] === atk) return;
+  if (atk == null) return kills;
+  if (nightData.guards[side] === atk) return kills;
   if (PEACH_SEATS.includes(atk)) {
     if (atk === 7 && nightData.substitutes[side]) {
       const fs = actorSeatOf(side, '狂信者');
-      if (fs) await applyKillNow(fs, side);
+      if (fs) kills.push(await applyKillNow(fs, side));
     } else {
-      await applyKillNow(atk, 'peach');
+      kills.push(await applyKillNow(atk, 'peach'));
     }
   } else {
-    await applyKillNow(atk, side);
+    kills.push(await applyKillNow(atk, side));
   }
+  return kills.filter(k => k);
 }
 // 殺人鬼の襲撃の生死を確定させる（両サイド分。人狼席は殺せない）
+// 戻り値：この呼び出しで新たに死亡した行 [{seat, side}]（すでに死亡していた行は含まない）
 async function settleKillerAttack() {
+  const kills = [];
   const ka = nightData.killerAttack;
-  if (ka == null || ka === 2) return;  // 二尾の人狼（桃）は殺害できない
+  if (ka == null || ka === 2) return kills;  // 二尾の人狼（桃）は殺害できない
   if (PEACH_SEATS.includes(ka)) {
-    if (nightData.guards.red !== ka && nightData.guards.white !== ka) await applyKillNow(ka, 'peach');
+    if (nightData.guards.red !== ka && nightData.guards.white !== ka) kills.push(await applyKillNow(ka, 'peach'));
   } else if (ka === 9 || ka === 13) {
     // 人狼のサイドは殺せないが、もう片方（狂人）のサイドは死亡する（2026-11-30ユーザー確定）
     const other = ka === 13 ? 'white' : 'red';
-    if (nightData.guards[other] !== ka) await applyKillNow(ka, other);
+    if (nightData.guards[other] !== ka) kills.push(await applyKillNow(ka, other));
   } else {
-    if (nightData.guards.red !== ka) await applyKillNow(ka, 'red');
-    if (nightData.guards.white !== ka) await applyKillNow(ka, 'white');
+    if (nightData.guards.red !== ka) kills.push(await applyKillNow(ka, 'red'));
+    if (nightData.guards.white !== ka) kills.push(await applyKillNow(ka, 'white'));
   }
+  return kills.filter(k => k);
 }
 
 function showRoleChangeHandover(seat, side, roleName, otherRow, onNotified, onDone) {
@@ -979,6 +986,31 @@ function showRoleChangeHandover(seat, side, roleName, otherRow, onNotified, onDo
     document.body.classList.remove('player-mode');
     if (onDone) onDone(); else nightAdvance();
   };
+}
+
+// 役職変化の通知が必要な役職（夜の能力がある役職）と、その通知記録に使う行動種別
+const ROLE_CHANGE_ACTION = { '占い師': 'divine', '霊媒師': 'medium', '騎士': 'guard', '狂信者': 'substitute', '人狼': 'attack' };
+
+// 襲撃（人狼・殺人鬼／模倣犯・夜の身代わり）で片サイドだけが死亡した人への役職変化通知（v0.40）。
+// kills は settleWolfAttack／settleKillerAttack が返した「今回新たに死亡した行」。
+// 従来は死亡したサイド自身の行動ステップでしか通知されず、そのステップが当夜すでに終わっている場合
+// （殺人鬼の襲撃、各サイドの襲撃・身代わり）は通知が抜けていた。
+// 両サイド死亡（天界行き）・桃・夜の能力がない役職・通知済みの場合は何もしない（checkRoleChangeNotice で判定）
+async function notifyRoleChangeAfterKills(kills) {
+  if (!kills || !kills.length) return;
+  await fetchStates();
+  for (const k of kills) {
+    if (PEACH_SEATS.includes(k.seat)) continue;
+    const deadRow = stateOf(k.seat, k.side);
+    if (!deadRow || deadRow.alive) continue;  // 復活待ち等で生存扱いのものは対象外
+    const actionType = ROLE_CHANGE_ACTION[deadRow.role];
+    if (!actionType) continue;
+    const chk = await checkRoleChangeNotice(k.seat, k.side, actionType);
+    if (!chk.continues || chk.notified) continue;
+    // 既存の端末受け渡し（GMパネル＋ボタン）をそのまま使い、本人の確認と端末返却が済むまで待つ
+    await new Promise(resolve => showRoleChangeHandover(k.seat, k.side, deadRow.role, chk.otherRow,
+      () => recordNightAction(k.seat, k.side, actionType, null, '失敗・役職変化を通知'), resolve));
+  }
 }
 
 async function nightAdvance() {
@@ -1002,7 +1034,7 @@ async function initNight() {
     // （通知記録が本物の襲撃・護衛の記録を上書きしてしまう不具合の修正）
     if (a.action_type === 'guard' && a.target_seat != null) nightData.guards[a.actor_side] = a.target_seat;
     if (a.action_type === 'attack' && a.target_seat != null && (a.actor_side === 'red' || a.actor_side === 'white')) nightData.wolfAttacks[a.actor_side] = a.target_seat;
-    if (a.action_type === 'substitute') nightData.substitutes[a.actor_side] = (a.result === 'する');
+    if (a.action_type === 'substitute' && a.target_seat != null) nightData.substitutes[a.actor_side] = (a.result === 'する');
     if (a.action_type === 'killer_attack' && a.target_seat != null) nightData.killerAttack = a.target_seat;
   });
   const mimic = sideStates.find(x => x.active_role === '模倣犯');
@@ -1138,7 +1170,7 @@ function waitReturnToGM() {
 
 // 襲撃の都度確認（GM用）：端末がGMに戻った直後に、その襲撃と同サイドの護衛の突き合わせをGMだけに表示する。
 // 最終的な死亡・復活・身代わりの確定は夜の解決（朝のサマリー）で行うため、ここでは護衛の成否を中心に表示する
-async function showWolfAttackCheckGM(side, target) {
+async function showWolfAttackCheckGM(side, target, kills) {
   const guard = nightData.guards[side];
   const guardText = guard == null ? '護衛の記録がありません' : guard + '番';
   let verdict;
@@ -1154,9 +1186,11 @@ async function showWolfAttackCheckGM(side, target) {
   await showPopup('襲撃の確認（GM用）\n' + SIDE_NAME[side] + 'の襲撃対象：' + target + '番\n' + SIDE_NAME[side] + 'の騎士の護衛先：' + guardText + '\n' + verdict, '確認しました');
   // この襲撃でもう片方のサイドも死亡した場合は、その時点で天界移動を案内する
   if (guard !== target) await announceHeavenIfFullyDead(target, side);
+  // この襲撃で片サイドだけ死亡し、もう片方で継続する人には、その場で役職の変化を伝える（v0.40）
+  await notifyRoleChangeAfterKills(kills);
 }
 
-async function showKillerAttackCheckGM(target) {
+async function showKillerAttackCheckGM(target, kills) {
   const gr = nightData.guards.red, gw = nightData.guards.white;
   const head = '襲撃の確認（GM用）\n殺人鬼の襲撃対象：' + target + '番\n赤サイドの騎士の護衛先：' + (gr == null ? 'なし' : gr + '番') + '／白サイドの騎士の護衛先：' + (gw == null ? 'なし' : gw + '番') + '\n';
   let verdict;
@@ -1203,6 +1237,9 @@ async function showKillerAttackCheckGM(target) {
       document.body.classList.remove('player-mode');
     }
   }
+  // この襲撃で片サイドだけ死亡し、もう片方で継続する人には、その場で役職の変化を伝える（v0.40）。
+  // 殺人鬼の襲撃は夜の最後の攻撃で、当夜に通知の機会が残っていないため、ここで必ず行う
+  await notifyRoleChangeAfterKills(kills);
 }
 
 function humanOrNot(seat, side) {
@@ -1256,7 +1293,7 @@ async function showNightStep() {
       await showPopup('本日の処刑で天界から呼び戻す人はいません。', '確認しました');
       return nightAdvance();
     }
-    const roleAction = { '占い師': 'divine', '霊媒師': 'medium', '騎士': 'guard', '狂信者': 'substitute', '人狼': 'attack' };
+    const roleAction = ROLE_CHANGE_ACTION;
     const runRecall = async (idx) => {
       const d = recallDetails[idx];
       const seat = d.seat;
@@ -1460,13 +1497,14 @@ async function showNightStep() {
       // 襲撃対象の制限（2026-11-29ユーザー確定）：自害不可＋同サイドの普通の人狼は襲撃できない。
       // 代表は通常2番（二尾）なので、自分（代表）を外すことは2番を外すことと同義。もう片方のサイドの人狼は
       // このサイドでは狂人なので襲撃できる（例：赤の襲撃で9番は対象のまま、白の襲撃で13番は対象のまま）
+      let kills = [];
       showPlayerSelect(repSeat, null, async (target) => {
         nightData.wolfAttacks[step.side] = target;
         await recordNightAction(repSeat, step.side, 'attack', target, '襲撃');
         // 生死が確定した襲撃は即時に生存状態へ反映する（7番への襲撃は身代わりの確定後に反映）
-        if (target !== 7) await settleWolfAttack(step.side);
+        if (target !== 7) kills = await settleWolfAttack(step.side);
         await showPopup('決定しました。GMに端末を戻してください。', '確認しました');
-      }, (target) => showWolfAttackCheckGM(step.side, target), [repSeat, wolfSeat, 2]);
+      }, (target) => showWolfAttackCheckGM(step.side, target, kills), [repSeat, wolfSeat, 2]);
     };
     return;
   }
@@ -1502,12 +1540,13 @@ async function showNightStep() {
     }
     nightPanel('hand', '<b>' + sideName + '・人狼（' + seat + '番）</b>の襲撃です。' + seat + '番のプレイヤーに端末を渡してください。');
     document.getElementById('btnHandOver').onclick = () => {
+      let kills = [];
       showPlayerSelect(seat, null, async (target) => {
         nightData.wolfAttacks[step.side] = target;
         await recordNightAction(seat, step.side, 'attack', target, '襲撃');
-        if (target !== 7) await settleWolfAttack(step.side);
+        if (target !== 7) kills = await settleWolfAttack(step.side);
         await showPopup('決定しました。GMに端末を戻してください。', '確認しました');
-      }, (target) => showWolfAttackCheckGM(step.side, target), [seat, 2]);
+      }, (target) => showWolfAttackCheckGM(step.side, target, kills), [seat, 2]);
     };
     return;
   }
@@ -1547,8 +1586,10 @@ async function showNightStep() {
     document.getElementById('btnSubYes').onclick = async () => {
       nightData.substitutes[step.side] = true;
       await recordNightAction(seat, step.side, 'substitute', 7, 'する');
-      await settleWolfAttack(step.side);  // 身代わりの狂信者の死亡を即時反映
+      const subKills = await settleWolfAttack(step.side);  // 身代わりの狂信者の死亡を即時反映
       await announceHeavenIfFullyDead(seat, step.side);  // もう片方も死亡していれば天界移動を案内
+      // 身代わりで片サイドだけ死亡し、もう片方で継続する場合は、役職の変化をその場で伝える（v0.40）
+      await notifyRoleChangeAfterKills(subKills);
       nightAdvance();
     };
     document.getElementById('btnSubNo').onclick = async () => {
@@ -1629,13 +1670,14 @@ async function showNightStep() {
     const label = actor.seat === 7 ? '殺人鬼（7番）' : '模倣犯（' + actor.seat + '番）';
     nightPanel('hand', '<b>' + label + '</b>の襲撃です。襲撃するプレイヤーに端末を渡してください。（人狼・二尾の人狼は殺せません。護衛された側は助かります）');
     document.getElementById('btnHandOver').onclick = () => {
+      let kills = [];
       showPlayerSelect(actor.seat, null, async (target) => {
         nightData.killerAttack = target;
         await recordNightAction(actor.seat, actor.side, 'killer_attack', target, '襲撃');
         // 殺人鬼の襲撃は、この時点で護衛・身代わりがすべて確定しているので即時に反映する
-        await settleKillerAttack();
+        kills = await settleKillerAttack();
         await showPopup('決定しました。GMに端末を戻してください。', '確認しました');
-      }, (target) => showKillerAttackCheckGM(target));
+      }, (target) => showKillerAttackCheckGM(target, kills));
     };
     return;
   }
